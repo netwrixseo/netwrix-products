@@ -19,25 +19,45 @@
       <p id="pg-headline">Loading…</p>
     </div>
 
+    <div class="pg-controls">
+      <div class="pg-control"><span class="pg-control__label">Period</span><div class="pg-toggle" id="pg-preset" role="tablist" aria-label="Period"></div></div>
+      <div class="pg-control"><span class="pg-control__label">Compare</span><div class="pg-toggle" id="pg-compare" role="tablist" aria-label="Comparison"></div></div>
+      <div class="pg-control"><span class="pg-control__label">Counting</span><div class="pg-toggle" id="pg-scope" role="tablist" aria-label="What to count"></div></div>
+    </div>
+
     <div class="stat-grid pg-kpis" id="pg-kpis"></div>
 
-    <section class="pg-card">
+    <section class="pg-card" id="pg-main-chart">
       <div class="pg-card__head">
         <div>
-          <h2 class="section-title" id="pg-chart-title">Monthly organic clicks by product</h2>
+          <h2 class="section-title" id="pg-chart-title">Organic clicks by product</h2>
           <p class="pg-sub" id="pg-chart-sub"></p>
         </div>
         <div class="pg-toggle" id="pg-metric" role="tablist" aria-label="Metric"></div>
       </div>
       <div class="pg-chart"><canvas id="pg-trend"></canvas></div>
+      <div id="pg-top-pages"></div>
+    </section>
+
+    <section id="pg-types-section" hidden>
+      <h2 class="section-title">Where the clicks come from</h2>
+      <p class="pg-sub" style="margin-top:-8px" id="pg-types-sub"></p>
+      <div class="pg-card pg-types" id="pg-types"></div>
     </section>
 
     <h2 class="section-title">Growth leaders</h2>
     <div class="pg-leaders" id="pg-leaders"></div>
 
     <h2 class="section-title">Every product</h2>
-    <p class="pg-sub" style="margin-top:-8px">Click a product to chart it on its own. Click a column heading to sort.</p>
+    <p class="pg-sub" style="margin-top:-8px">Click a product to see where its traffic comes from and its top pages. Click a column heading to sort.</p>
     <div class="table-wrap" id="pg-table"><div class="loading-state">Loading…</div></div>
+
+    <section id="pg-ai-section" class="pg-ai">
+      <h2 class="section-title">AI assistant traffic</h2>
+      <p class="pg-sub" style="margin-top:-8px" id="pg-ai-sub"></p>
+      <div class="pg-card"><div class="pg-chart pg-chart--short"><canvas id="pg-ai-chart"></canvas></div></div>
+      <div class="table-wrap" id="pg-ai-table"></div>
+    </section>
 
     <details class="pg-method">
       <summary>How these numbers are measured</summary>

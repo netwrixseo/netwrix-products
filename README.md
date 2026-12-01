@@ -8,43 +8,46 @@ JSON, and Netlify redeploys.
 
 ## What it shows
 
-- **Headline:** an auto-written summary, e.g. "Product pages earned 137,824 organic clicks in Aug–Oct 2026,
-  up 11.5% on the previous three months. 16 of 17 products grew, led by…"
-- **Five KPIs:** organic clicks to product pages (Search Console), organic sessions and key events (GA4),
-  product-name search demand, and product pages' share of all site organic clicks. Each compares the last
-  three complete months with the three before, plus year over year for the latest month.
-- **Monthly chart** stacked by product, switchable between clicks, sessions, key events and search demand.
-- **Growth leaders:** fastest-growing product, biggest gain in clicks, fastest-rising search demand.
-- **Product table:** sortable, with share of clicks and a trend line per product. Click a product to chart it
-  alone against the same month last year.
+- **Period presets** (last 30 / 90 days, last 6 / 12 months), compared **vs the previous period** or **vs last
+  year**, and a **Counting** switch: product pages + associated content, product pages only, or content only.
+  The choice is kept in the address (`?period=d30&compare=yoy&scope=all`), so a view can be bookmarked.
+- **Auto-written headline** and six KPIs: organic clicks, organic sessions, key events, AI-referred sessions,
+  product-name search demand, and share of all netwrix.com organic clicks.
+- **Chart** stacked by product (daily, weekly or monthly bars depending on the period), switchable between
+  clicks, sessions, key events, AI sessions and search demand. Click a product to see its traffic by source
+  (product pages, blog posts, guides, webinars…) and its top pages.
+- **Where the clicks come from:** clicks by page type across all products.
+- **Growth leaders** and a sortable **product table**.
+- **AI assistant traffic:** sessions referred by ChatGPT, Perplexity, Gemini, Copilot, Claude and others, per
+  product, with a chart that follows the selected product.
 
 ## How products are measured
 
-| Measure | Source | Definition |
-|---|---|---|
-| Organic clicks, impressions | Search Console | Pages under `/<lang>/products/<product>/`, every language |
-| Organic sessions, key events | GA4 | Organic Search sessions whose landing page is one of those pages |
-| Search demand | Search Console | Impressions for queries naming the product, wherever they land |
+| Bucket | Definition |
+|---|---|
+| Product pages | Everything under `/<lang>/products/<product>/`, every language |
+| Associated content | Every other page tagged with the product in Sanity (`products_tax`): blog posts, guides, webinars, free tools, news… Read live from Sanity each run, so newly tagged posts count automatically. A page tagged with several products is split equally |
+| Search demand | Search Console impressions for queries naming the product, wherever they land |
 
-Products, URL slugs and demand patterns live in [`config/products.json`](./config/products.json); edit it and
-the next run picks the change up.
+Clicks come from Search Console; organic sessions and key events from GA4 (Organic Search channel, by landing
+page); AI sessions from GA4 sessions whose source is an AI assistant (list in `scripts/lib/ai.mjs`).
 
-**The October 2025 site migration.** Product pages changed URL then, so page-based numbers start at the
-first full month after it (November 2025) and earlier months are not compared. Search demand is query-based,
-so it is unaffected and covers the full ~15 months Search Console keeps. To extend a product's page numbers
-back, add its old paths as `legacyPaths` (e.g. `["auditor.html"]`) - only once the list is complete, or the
-earlier months undercount.
+Products, URL slugs, Sanity taxonomy ids and demand patterns live in [`config/products.json`](./config/products.json).
+
+**The October 2025 site migration.** Pages changed URL then, so page-based comparisons are only shown when the
+comparison period starts after it. Search demand is query-based and unaffected.
 
 ## Layout
 
 ```
 config/products.json             Product -> URL slugs + demand regex
 config/site.json                 Migration date
-scripts/fetch-products.mjs       Daily pipeline -> public/data/products.json
+scripts/fetch-products.mjs       Daily pipeline: Sanity + GSC + GA4 -> public/data/products.json
+scripts/lib/sanity.mjs           Sanity product tags -> page map
+scripts/lib/ai.mjs               AI assistant referral sources
 scripts/generate-sample-products.mjs  Placeholder data for preview
 scripts/test-products.mjs        Regex + reporting-window tests
 public/index.html                The report (plain HTML/CSS/JS, Chart.js vendored)
-netlify/edge-functions/auth.js   Password gate
 .github/workflows/update-data.yml  Daily cron + manual trigger
 ```
 

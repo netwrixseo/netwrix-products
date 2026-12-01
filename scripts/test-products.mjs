@@ -1,30 +1,51 @@
 #!/usr/bin/env node
-// Checks the product URL/query regexes and the reporting window.
+// Checks product/path matching, Sanity content mapping and the reporting window.
 import assert from 'node:assert/strict';
 import config from '../config/products.json' with { type: 'json' };
-import { gscPageRegex, ga4LandingRegex, reportWindow } from './lib/products.mjs';
+import { productForPath, reportWindow, monthBounds } from './lib/products.mjs';
+import { pathKey, isProductPath, buildContentMap } from './lib/sanity.mjs';
 
-const byKey = Object.fromEntries(config.products.map((p) => [p.key, p]));
+const P = config.products;
 
-const ga4 = new RegExp(ga4LandingRegex(byKey.auditor));
-assert.ok(ga4.test('/en/products/auditor/'));
-assert.ok(ga4.test('/de/products/auditor/active-directory/'));
-assert.ok(!ga4.test('/en/products/auditor-x/'));
-assert.ok(!ga4.test('/en/blog/auditor/'));
+// URL normalisation: host, language, query and slashes all drop out.
+assert.equal(pathKey('https://netwrix.com/en/resources/blog/x/?utm=1'), 'resources/blog/x');
+assert.equal(pathKey('/de/products/auditor/'), 'products/auditor');
+assert.equal(pathKey('/pt-br/resources/guides/y'), 'resources/guides/y');
+assert.equal(pathKey('resources/blog/z'), 'resources/blog/z');
+assert.equal(pathKey('https://www.netwrix.com/en/'), '');
 
-const gsc = new RegExp(gscPageRegex(byKey['1secure']));
-assert.ok(gsc.test('https://netwrix.com/en/products/1secure/'));
-assert.ok(gsc.test('https://netwrix.com/fr/products/1secure-msps/pricing/'));
-assert.ok(!gsc.test('https://netwrix.com/en/products/1securex/'));
+// Product pages by path.
+assert.equal(productForPath('products/auditor', P), 'auditor');
+assert.equal(productForPath('products/auditor/sql-server', P), 'auditor');
+assert.equal(productForPath('products/auditor-x', P), null);
+assert.equal(productForPath('products/1secure-msps/pricing', P), '1secure');
+assert.equal(productForPath('resources/blog/auditor', P), null);
+assert.ok(isProductPath('products/pingcastle'));
+assert.ok(!isProductPath('resources/blog/products'));
 
-const legacy = new RegExp(ga4LandingRegex({ paths: ['auditor'], legacyPaths: ['auditor.html'] }));
-assert.ok(legacy.test('/auditor.html'));
-assert.ok(!legacy.test('/auditor.html.bak'));
+// Sanity mapping: tags -> products, "all" excluded, multi-tag split, product paths skipped.
+const ids = Object.fromEntries(P.map((p) => [p.key, p.sanityTaxIds[0]]));
+const { map, unmappedTax } = buildContentMap(
+  [
+    { _type: 'blogs', slug: 'resources/blog/a', tax: [ids.auditor] },
+    { _type: 'guides', slug: 'resources/guides/b', tax: [ids.auditor, ids.pingcastle, 'all-id'] },
+    { _type: 'products', slug: 'products/auditor', tax: [ids.auditor] },
+    { _type: 'blogs', slug: 'resources/blog/c', tax: ['unknown-id'] },
+    { _type: 'blogs', slug: 'resources/blog/d', tax: ['all-id'] },
+  ],
+  P,
+  new Set(['all-id'])
+);
+assert.deepEqual(map.get('resources/blog/a'), { type: 'blogs', products: { auditor: 1 } });
+assert.deepEqual(map.get('resources/guides/b').products, { auditor: 0.5, pingcastle: 0.5 });
+assert.ok(!map.has('products/auditor'));
+assert.ok(!map.has('resources/blog/c') && !map.has('resources/blog/d'));
+assert.deepEqual(unmappedTax, { 'unknown-id': 1 });
 
-// Every slug and demand pattern must be a valid regex.
-for (const p of config.products) {
+// Config sanity.
+for (const p of P) {
   assert.ok(p.paths?.length, `${p.key} has no paths`);
-  new RegExp(gscPageRegex(p));
+  assert.ok(p.sanityTaxIds?.length, `${p.key} has no Sanity taxonomy id`);
   if (p.demand) new RegExp(p.demand);
 }
 
@@ -34,6 +55,33 @@ assert.equal(reportWindow(new Date('2026-12-03T12:00:00Z')).end, '2026-11-30');
 const w = reportWindow(new Date('2026-12-08T12:00:00Z'));
 assert.equal(w.months.length, 15);
 assert.equal(w.months.at(-1), '2026-11');
-assert.equal(w.start, '2025-09-01');
+assert.deepEqual(monthBounds('2026-02'), { start: '2026-02-01', end: '2026-02-28' });
 
 console.log('test-products: ok');
+
+// ---- daily window, presets, groups, AI sources ----
+import { dailyWindow, dayRange, presetRange, buildGroups, chunkFrags, gscRegex, ga4Regex } from './lib/products.mjs';
+import { aiAssistantFor } from './lib/ai.mjs';
+
+const dw = dailyWindow(new Date('2026-12-01T12:00:00Z'));
+assert.equal(dw.end, '2026-11-28');
+assert.equal(dayRange(dw.start, dw.end).length, 480);
+assert.deepEqual(presetRange('2026-11-28', 30), { start: '2026-10-30', end: '2026-11-28', prevStart: '2026-09-30', prevEnd: '2026-10-29' });
+
+const groups = buildGroups(P, new Map([['resources/blog/a', { type: 'blogs', products: { auditor: 1 } }], ['resources/guides/b', { type: 'guides', products: { auditor: 0.5, pingcastle: 0.5 } }]]));
+assert.equal(groups.filter((g) => g.bucket === 'pages').length, P.length);
+assert.ok(groups.some((g) => g.id === 'content:auditor+pingcastle:guides'));
+const auditorPages = groups.find((g) => g.id === 'pages:auditor');
+const ga = new RegExp(ga4Regex(auditorPages.frags));
+assert.ok(ga.test('/en/products/auditor/') && ga.test('/de/products/auditor/sql-server/') && !ga.test('/en/products/auditorx/'));
+const gs = new RegExp(gscRegex(['resources/blog/a']).replace('(?i)', ''), 'i');
+assert.ok(gs.test('https://netwrix.com/en/resources/blog/a/') && gs.test('https://netwrix.com/FR/resources/blog/a') && !gs.test('https://netwrix.com/en/resources/blog/ab/'));
+assert.equal(chunkFrags(['a'.repeat(1500), 'b'.repeat(1500), 'c']).length, 2);
+
+assert.equal(aiAssistantFor('chatgpt.com'), 'chatgpt');
+assert.equal(aiAssistantFor('perplexity.ai'), 'perplexity');
+assert.equal(aiAssistantFor('gemini.google.com'), 'gemini');
+assert.equal(aiAssistantFor('copilot.microsoft.com'), 'copilot');
+assert.equal(aiAssistantFor('claude.ai'), 'claude');
+assert.equal(aiAssistantFor('google'), null);
+console.log('test-products (daily/AI): ok');

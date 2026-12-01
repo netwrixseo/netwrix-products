@@ -1,7 +1,7 @@
 # Setup
 
 This reuses the Google service account the SEO reporting dashboard already uses, so there is no new Google
-setup. Four steps.
+setup. Four steps. Associated content is read from Sanity's public production dataset, which needs no key.
 
 ## 1. Make the repository private
 
@@ -33,10 +33,8 @@ a warning and leaves the data untouched.
 
 1. Netlify → Add new site → Import an existing project → this repository and its default branch.
    `netlify.toml` already sets the publish directory (`public`) and no build command.
-2. Site configuration → Environment variables → add `DASHBOARD_PASSWORD` (the shared password).
-3. Deploys → Trigger deploy. Edge functions read the variable at deploy time.
-
-The site fails closed: without `DASHBOARD_PASSWORD` it returns 503 instead of the report.
+2. Access is controlled by Netlify's own password protection (Site configuration → Access & security →
+   Visitor access). Nothing in this repository handles passwords.
 
 ## Changing products
 

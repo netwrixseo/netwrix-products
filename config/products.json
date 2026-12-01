@@ -1,22 +1,216 @@
 {
-  "_comment": "Products shown on the 'Organic growth by product' page. `paths` are the URL slugs under /<lang>/products/ that count as this product's pages, in every language. `legacyPaths` (optional) are pre-migration paths (e.g. 'auditor.html') so months before the October 2025 migration are counted too - without them, page metrics for those months read low and are not compared. `demand` is a regular expression (RE2, lowercase) matched against Search Console queries to measure how many people search for the product by name; it is unaffected by the migration. `family` groups products in the chart legend.",
+  "_comment": "Products shown on the 'Organic growth by product' page. `paths` are the URL slugs under /<lang>/products/ that count as this product's pages, in every language. `legacyPaths` (optional) are pre-migration paths (e.g. 'auditor.html') so months before the October 2025 migration are counted too - without them, page metrics for those months read low and are not compared. `demand` is a regular expression (RE2, lowercase) matched against Search Console queries to measure how many people search for the product by name; it is unaffected by the migration. `family` groups products in the chart legend. `sanityTaxIds` are the Sanity products_tax document ids (project r09655ln, dataset production) whose tagged content - blogs, guides, webinars, free tools, solution pages and so on - counts as this product's associated content.",
   "products": [
-    { "key": "auditor", "label": "Auditor", "family": "Data Security", "paths": ["auditor"], "demand": "netwrix auditor" },
-    { "key": "access-analyzer", "label": "Access Analyzer", "family": "Data Security", "paths": ["access-analyzer"], "demand": "netwrix access analyzer|stealth ?audit|netwrix enterprise auditor" },
-    { "key": "data-classification", "label": "Data Classification", "family": "Data Security", "paths": ["data-classification"], "demand": "netwrix data classification|concept ?searching" },
-    { "key": "endpoint-protector", "label": "Endpoint Protector", "family": "Data Security", "paths": ["endpoint-protector"], "demand": "endpoint protector|cososys" },
-    { "key": "change-tracker", "label": "Change Tracker", "family": "Data Security", "paths": ["change-tracker"], "demand": "change tracker|nnt change" },
-    { "key": "1secure", "label": "1Secure", "family": "Data Security", "paths": ["1secure", "1secure-msps"], "demand": "1 ?secure" },
-    { "key": "privilege-secure", "label": "Privilege Secure", "family": "Identity Security", "paths": ["privilege-secure"], "demand": "privilege secure|sbpam" },
-    { "key": "pingcastle", "label": "PingCastle", "family": "Identity Security", "paths": ["pingcastle"], "demand": "ping ?castle" },
-    { "key": "identity-manager", "label": "Identity Manager", "family": "Identity Security", "paths": ["identity-manager", "identity-manager-connectors"], "demand": "netwrix identity manager|usercube" },
-    { "key": "directory-manager", "label": "Directory Manager", "family": "Identity Security", "paths": ["directory-manager"], "demand": "netwrix directory manager|groupid|imanami" },
-    { "key": "threat-manager", "label": "Threat Manager", "family": "Identity Security", "paths": ["threat-manager"], "demand": "netwrix threat manager|stealth ?defend" },
-    { "key": "threat-prevention", "label": "Threat Prevention", "family": "Identity Security", "paths": ["threat-prevention"], "demand": "netwrix threat prevention|stealth ?intercept" },
-    { "key": "identity-recovery", "label": "Recovery for AD", "family": "Identity Security", "paths": ["identity-recovery-software"], "demand": "netwrix recovery|recovery for active directory" },
-    { "key": "password-secure", "label": "Password Secure", "family": "Identity Security", "paths": ["password-secure"], "demand": "netwrix password secure|password ?safe netwrix|netwrix password ?safe" },
-    { "key": "password-policy-enforcer", "label": "Password Policy Enforcer", "family": "Identity Security", "paths": ["password-policy-enforcer"], "demand": "password policy enforcer|anixis" },
-    { "key": "policypak", "label": "PolicyPak", "family": "Endpoint Management", "paths": ["netwrix-policypak"], "demand": "policy ?pak|endpoint policy manager" },
-    { "key": "strongpoint", "label": "Strongpoint", "family": "Endpoint Management", "paths": ["strongpoint"], "demand": "strongpoint" }
-  ]
+    {
+      "key": "auditor",
+      "label": "Auditor",
+      "family": "Data Security",
+      "paths": [
+        "auditor"
+      ],
+      "demand": "netwrix auditor",
+      "sanityTaxIds": [
+        "08ac7650-1b9d-4c27-8a54-c7b7df25257e"
+      ]
+    },
+    {
+      "key": "access-analyzer",
+      "label": "Access Analyzer",
+      "family": "Data Security",
+      "paths": [
+        "access-analyzer"
+      ],
+      "demand": "netwrix access analyzer|stealth ?audit|netwrix enterprise auditor",
+      "sanityTaxIds": [
+        "dd4749b2-6365-4784-818c-726cb1006da2"
+      ]
+    },
+    {
+      "key": "data-classification",
+      "label": "Data Classification",
+      "family": "Data Security",
+      "paths": [
+        "data-classification"
+      ],
+      "demand": "netwrix data classification|concept ?searching",
+      "sanityTaxIds": [
+        "b0c7a33f-33e6-412e-aeaa-8c097a10ed7d"
+      ]
+    },
+    {
+      "key": "endpoint-protector",
+      "label": "Endpoint Protector",
+      "family": "Data Security",
+      "paths": [
+        "endpoint-protector"
+      ],
+      "demand": "endpoint protector|cososys",
+      "sanityTaxIds": [
+        "9911abcf-e978-455e-96b2-51bad9ab5d35"
+      ]
+    },
+    {
+      "key": "change-tracker",
+      "label": "Change Tracker",
+      "family": "Data Security",
+      "paths": [
+        "change-tracker"
+      ],
+      "demand": "change tracker|nnt change",
+      "sanityTaxIds": [
+        "38f60fa4-b05a-4a2a-8cf1-9a6c1af22a35"
+      ]
+    },
+    {
+      "key": "1secure",
+      "label": "1Secure",
+      "family": "Data Security",
+      "paths": [
+        "1secure",
+        "1secure-msps"
+      ],
+      "demand": "1 ?secure",
+      "sanityTaxIds": [
+        "c7eb81b7-4125-4443-a830-9192fcbbc440"
+      ]
+    },
+    {
+      "key": "privilege-secure",
+      "label": "Privilege Secure",
+      "family": "Identity Security",
+      "paths": [
+        "privilege-secure"
+      ],
+      "demand": "privilege secure|sbpam",
+      "sanityTaxIds": [
+        "e7c9e8ca-825e-41a6-a062-df74a359dbda"
+      ]
+    },
+    {
+      "key": "pingcastle",
+      "label": "PingCastle",
+      "family": "Identity Security",
+      "paths": [
+        "pingcastle"
+      ],
+      "demand": "ping ?castle",
+      "sanityTaxIds": [
+        "119074e8-0d47-4be1-ab8b-dc3257e1c5d4"
+      ]
+    },
+    {
+      "key": "identity-manager",
+      "label": "Identity Manager",
+      "family": "Identity Security",
+      "paths": [
+        "identity-manager",
+        "identity-manager-connectors"
+      ],
+      "demand": "netwrix identity manager|usercube",
+      "sanityTaxIds": [
+        "04a1b4e2-b8db-47fc-bc04-d36cf9c9a9c4"
+      ]
+    },
+    {
+      "key": "directory-manager",
+      "label": "Directory Manager",
+      "family": "Identity Security",
+      "paths": [
+        "directory-manager"
+      ],
+      "demand": "netwrix directory manager|groupid|imanami",
+      "sanityTaxIds": [
+        "2bcca35c-504a-47c6-99b1-b59738a23175"
+      ]
+    },
+    {
+      "key": "threat-manager",
+      "label": "Threat Manager",
+      "family": "Identity Security",
+      "paths": [
+        "threat-manager"
+      ],
+      "demand": "netwrix threat manager|stealth ?defend",
+      "sanityTaxIds": [
+        "50f6429b-371b-47c0-be12-b2fd67c3ebc1"
+      ]
+    },
+    {
+      "key": "threat-prevention",
+      "label": "Threat Prevention",
+      "family": "Identity Security",
+      "paths": [
+        "threat-prevention"
+      ],
+      "demand": "netwrix threat prevention|stealth ?intercept",
+      "sanityTaxIds": [
+        "c2764986-163b-4e5d-8157-1c9ba32a52d7"
+      ]
+    },
+    {
+      "key": "identity-recovery",
+      "label": "Recovery for AD",
+      "family": "Identity Security",
+      "paths": [
+        "identity-recovery-software"
+      ],
+      "demand": "netwrix recovery|recovery for active directory",
+      "sanityTaxIds": [
+        "48942988-84fa-4706-8472-0510ceabf09f"
+      ]
+    },
+    {
+      "key": "password-secure",
+      "label": "Password Secure",
+      "family": "Identity Security",
+      "paths": [
+        "password-secure"
+      ],
+      "demand": "netwrix password secure|password ?safe netwrix|netwrix password ?safe",
+      "sanityTaxIds": [
+        "010e6c10-c78e-4572-b9db-02357aa36b08"
+      ]
+    },
+    {
+      "key": "password-policy-enforcer",
+      "label": "Password Policy Enforcer",
+      "family": "Identity Security",
+      "paths": [
+        "password-policy-enforcer"
+      ],
+      "demand": "password policy enforcer|anixis",
+      "sanityTaxIds": [
+        "636467c1-01bd-43eb-9403-7597c9ad59e0"
+      ]
+    },
+    {
+      "key": "policypak",
+      "label": "PolicyPak",
+      "family": "Endpoint Management",
+      "paths": [
+        "netwrix-policypak"
+      ],
+      "demand": "policy ?pak|endpoint policy manager",
+      "sanityTaxIds": [
+        "32b3af22-f329-48c8-9de3-8da0afe9765d"
+      ]
+    },
+    {
+      "key": "strongpoint",
+      "label": "Strongpoint",
+      "family": "Endpoint Management",
+      "paths": [
+        "strongpoint"
+      ],
+      "demand": "strongpoint",
+      "sanityTaxIds": [
+        "2dfdf551-a403-491f-9c1b-dff8a04773f4"
+      ]
+    }
+  ],
+  "sanity": {
+    "projectId": "r09655ln",
+    "dataset": "production",
+    "apiVersion": "2025-02-19"
+  }
 }
