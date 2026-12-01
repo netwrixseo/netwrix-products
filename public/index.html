@@ -19,10 +19,26 @@
       <p id="pg-headline">Loading…</p>
     </div>
 
-    <div class="pg-controls">
-      <div class="pg-control"><span class="pg-control__label">Period</span><div class="pg-toggle" id="pg-preset" role="tablist" aria-label="Period"></div></div>
-      <div class="pg-control"><span class="pg-control__label">Compare</span><div class="pg-toggle" id="pg-compare" role="tablist" aria-label="Comparison"></div></div>
-      <div class="pg-control"><span class="pg-control__label">Counting</span><div class="pg-toggle" id="pg-scope" role="tablist" aria-label="What to count"></div></div>
+    <div class="pg-filterbar" role="group" aria-label="Report filters">
+      <div class="pg-filter pg-filter--date">
+        <span class="pg-filter__label">Date range</span>
+        <div class="pg-filter__row">
+          <div class="pg-toggle" id="pg-preset" role="tablist" aria-label="Date range"></div>
+          <div class="pg-custom" id="pg-custom" hidden>
+            <input type="date" id="pg-from" aria-label="From" />
+            <span class="pg-custom__to">to</span>
+            <input type="date" id="pg-to" aria-label="To" />
+          </div>
+        </div>
+      </div>
+      <div class="pg-filter">
+        <label class="pg-filter__label" for="pg-compare">Compare to</label>
+        <select class="pg-select" id="pg-compare"></select>
+      </div>
+      <div class="pg-filter">
+        <label class="pg-filter__label" for="pg-scope">Pages counted</label>
+        <select class="pg-select" id="pg-scope"></select>
+      </div>
     </div>
 
     <div class="stat-grid pg-kpis" id="pg-kpis"></div>
@@ -45,7 +61,7 @@
       <div class="pg-card pg-types" id="pg-types"></div>
     </section>
 
-    <h2 class="section-title">Growth leaders</h2>
+    <h2 class="section-title" id="pg-leaders-title">Growth leaders</h2>
     <div class="pg-leaders" id="pg-leaders"></div>
 
     <h2 class="section-title">Every product</h2>

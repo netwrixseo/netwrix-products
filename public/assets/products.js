@@ -10,8 +10,8 @@ const COLORS = ['#5851DB', '#41F27C', '#F4B400', '#219EBC', '#F36A1D', '#C14589'
 const OTHER_COLOR = 'rgba(252,250,245,0.22)';
 const TOP_N = 6;
 const DAY = 86400000;
-// Below these baselines a percentage is noise ("+400%" on 20 clicks).
-const MIN_LEADER = { d30: 80, d90: 250, d180: 500, d365: 1000 };
+// Below this many clicks per day of baseline, a percentage is noise ("+400%" on 20 clicks).
+const MIN_LEADER_PER_DAY = 2.8;
 
 const SCOPES = [
   { key: 'all', label: 'Product pages + content', long: 'product pages and associated content' },
@@ -19,8 +19,9 @@ const SCOPES = [
   { key: 'content', label: 'Associated content', long: 'associated content' },
 ];
 const COMPARES = [
-  { key: 'prev', label: 'vs previous period', short: 'vs prior period' },
-  { key: 'yoy', label: 'vs last year', short: 'vs last year' },
+  { key: 'prev', label: 'Previous period', short: 'vs prior period' },
+  { key: 'yoy', label: 'Same period last year', short: 'vs last year' },
+  { key: 'none', label: 'No comparison', short: '' },
 ];
 const METRICS = [
   { key: 'clicks', label: 'Clicks', long: 'organic clicks', source: 'Search Console', pageBased: true },
@@ -30,7 +31,7 @@ const METRICS = [
   { key: 'demand', label: 'Search demand', long: 'searches naming the product (impressions)', source: 'Search Console', pageBased: false },
 ];
 
-const state = { data: null, preset: 'd90', compare: 'prev', scope: 'all', metric: 'clicks', focus: null, sort: { key: 'clicks', dir: -1 }, aiSort: { key: 'total', dir: -1 }, charts: {} };
+const state = { data: null, preset: 'd90', custom: null, compare: 'prev', scope: 'all', metric: 'clicks', focus: null, sort: { key: 'clicks', dir: -1 }, aiSort: { key: 'total', dir: -1 }, charts: {} };
 
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -82,20 +83,38 @@ function sparkline(values, { width = 110, height = 28, stretch = false } = {}) {
 }
 
 // ---------- periods ----------
+const isoOf = (i) => dateOf(i).toISOString().slice(0, 10);
+const indexOf = (iso) => Math.round((Date.parse(`${iso}T00:00:00Z`) - Date.parse(`${state.data.start}T00:00:00Z`)) / DAY);
+
 function periods() {
   const d = state.data;
   const n = d.site.series.clicks.length;
-  const preset = d.presets.find((p) => p.key === state.preset);
-  const len = Math.min(preset.days, n);
-  const cur = { a: n - len, b: n - 1 };
+  const clamp = (i) => Math.max(0, Math.min(n - 1, i));
+  let cur;
+  let name;
+  let presetKey = null;
+  if (state.custom) {
+    let a = clamp(indexOf(state.custom.from));
+    let b = clamp(indexOf(state.custom.to));
+    if (a > b) [a, b] = [b, a];
+    cur = { a, b };
+    name = 'Custom range';
+  } else {
+    const preset = d.presets.find((p) => p.key === state.preset);
+    cur = { a: n - Math.min(preset.days, n), b: n - 1 };
+    name = preset.label;
+    presetKey = preset.key;
+  }
+  const len = cur.b - cur.a + 1;
   const shift = state.compare === 'yoy' ? 364 : len; // 52 weeks keeps weekdays aligned
-  const cmp = cur.a - shift >= 0 ? { a: cur.a - shift, b: cur.b - shift } : null;
+  const cmp = state.compare !== 'none' && cur.a - shift >= 0 ? { a: cur.a - shift, b: cur.b - shift } : null;
   // Pages changed URL at the migration, so a page-based comparison is only fair
   // if the comparison period starts after it.
-  const cleanFrom = d.migrationDate ? Math.round((Date.parse(`${d.migrationDate}T00:00:00Z`) - Date.parse(`${d.start}T00:00:00Z`)) / DAY) + 1 : 0;
+  const cleanFrom = d.migrationDate ? indexOf(d.migrationDate) + 1 : 0;
   const cmpPageOk = Boolean(cmp && cmp.a >= cleanFrom);
   const label = (r) => (r ? `${fmtDay(r.a, dateOf(r.a).getUTCFullYear() !== dateOf(r.b).getUTCFullYear())} – ${fmtDay(r.b)}` : '');
-  return { n, len, cur, cmp, cmpPageOk, preset, label, cleanFrom };
+  const phrase = presetKey ? `the ${name.toLowerCase()}` : label(cur);
+  return { n, len, cur, cmp, cmpPageOk, name, presetKey, phrase, label, cleanFrom, comparing: state.compare !== 'none' };
 }
 
 // ---------- analysis ----------
@@ -180,11 +199,11 @@ function analyse() {
   return { per, products, portfolio: pf, contentTypes, pageType: { now: pageNow, change: pageThen === null ? null : pct(pageNow, pageThen) } };
 }
 
-/** Chart buckets for a range: daily up to 31 days, weekly up to 120, else calendar months. */
+/** Chart buckets for a range: daily up to 62 days, weekly up to 120, else calendar months. Partial buckets say so. */
 function bucketize(arr, r) {
   const len = r.b - r.a + 1;
   const out = [];
-  if (len <= 31) {
+  if (len <= 62) {
     for (let i = r.a; i <= r.b; i++) out.push({ label: fmtDay(i, false), v: arr[i] || 0, a: i, b: i });
   } else if (len <= 120) {
     // Weeks counted back from the last day, so the final bar is a full week.
@@ -192,7 +211,7 @@ function bucketize(arr, r) {
       const a = Math.max(r.a, b - 6);
       let v = 0;
       for (let i = a; i <= b; i++) v += arr[i] || 0;
-      out.unshift({ label: `w/c ${fmtDay(a, false)}`, v, a, b });
+      out.unshift({ label: `w/c ${fmtDay(a, false)}${b - a + 1 < 7 ? ` (${b - a + 1}d)` : ''}`, v, a, b });
     }
   } else {
     let curKey = null;
@@ -206,6 +225,9 @@ function bucketize(arr, r) {
       out[out.length - 1].v += arr[i] || 0;
       out[out.length - 1].b = i;
     }
+    // A month cut by the range start or end is a partial month; say so on the axis.
+    const daysIn = (i) => new Date(Date.UTC(dateOf(i).getUTCFullYear(), dateOf(i).getUTCMonth() + 1, 0)).getUTCDate();
+    for (const bkt of out) if (bkt.b - bkt.a + 1 < daysIn(bkt.a)) bkt.label += ' (partial)';
   }
   return out;
 }
@@ -222,9 +244,51 @@ function toggle(el, items, current, onPick, attr) {
 }
 
 function renderControls() {
-  toggle(document.getElementById('pg-preset'), state.data.presets, state.preset, (v) => ((state.preset = v), renderAll()), 'preset');
-  toggle(document.getElementById('pg-compare'), COMPARES, state.compare, (v) => ((state.compare = v), renderAll()), 'compare');
-  toggle(document.getElementById('pg-scope'), SCOPES, state.scope, (v) => ((state.scope = v), renderAll()), 'scope');
+  const d = state.data;
+  const presetItems = [...d.presets, { key: 'custom', label: 'Custom' }];
+  toggle(
+    document.getElementById('pg-preset'),
+    presetItems,
+    state.custom ? 'custom' : state.preset,
+    (v) => {
+      if (v === 'custom') {
+        const { cur } = periods();
+        state.custom = { from: isoOf(cur.a), to: isoOf(cur.b) };
+      } else {
+        state.preset = v;
+        state.custom = null;
+      }
+      renderAll();
+    },
+    'preset'
+  );
+  const custom = document.getElementById('pg-custom');
+  custom.hidden = !state.custom;
+  const from = document.getElementById('pg-from');
+  const to = document.getElementById('pg-to');
+  for (const input of [from, to]) {
+    input.min = d.start;
+    input.max = d.end;
+  }
+  if (state.custom) {
+    from.value = state.custom.from;
+    to.value = state.custom.to;
+  }
+  const onDate = () => {
+    if (!from.value || !to.value) return;
+    state.custom = { from: from.value, to: to.value };
+    renderAll();
+  };
+  from.onchange = onDate;
+  to.onchange = onDate;
+
+  const select = (id, items, current, onPick) => {
+    const el = document.getElementById(id);
+    el.innerHTML = items.map((i) => `<option value="${i.key}" ${i.key === current ? 'selected' : ''}>${i.label}</option>`).join('');
+    el.onchange = () => onPick(el.value);
+  };
+  select('pg-compare', COMPARES, state.compare, (v) => ((state.compare = v), renderAll()));
+  select('pg-scope', SCOPES, state.scope, (v) => ((state.scope = v), renderAll()));
   toggle(document.getElementById('pg-metric'), METRICS, state.metric, (v) => ((state.metric = v), renderControls(), renderChart(state.analysis)), 'metric');
 }
 
@@ -233,7 +297,7 @@ const chip = (v, none = '<span class="delta new">n/a</span>') => (v === null || 
 
 function renderHeadline(a) {
   const { per, portfolio: pf, products } = a;
-  document.getElementById('pg-period').textContent = `Organic search · ${per.preset.label} · ${per.label(per.cur)}`;
+  document.getElementById('pg-period').textContent = `Organic search · ${per.label(per.cur)}${per.cmp ? ` · compared with ${per.label(per.cmp)}` : ''}`;
   const grew = products.filter((p) => p.change !== null && p.change > 0).length;
   const rated = products.filter((p) => p.change !== null).length;
   const leaders = products
@@ -242,7 +306,7 @@ function renderHeadline(a) {
     .slice(0, 3)
     .map((p) => `<strong>${esc(p.label)}</strong>`);
   const dir = (v) => (v >= 0 ? 'up' : 'down');
-  let html = `Netwrix ${scopeInfo().long} earned <strong>${formatNumber(pf.clicks)}</strong> organic search clicks in the ${per.preset.label.toLowerCase()}`;
+  let html = `Netwrix ${scopeInfo().long} earned <strong>${formatNumber(pf.clicks)}</strong> organic search clicks in ${per.phrase}`;
   if (pf.change !== null) {
     html += `, ${dir(pf.change)} <strong>${Math.abs(pf.change).toFixed(1)}%</strong> ${compareInfo().short}`;
     if (pf.siteChange !== null) html += ` (all of netwrix.com: ${signedPct(pf.siteChange)})`;
@@ -254,7 +318,7 @@ function renderHeadline(a) {
     const list = leaders.length > 2 ? `${leaders.slice(0, -1).join(', ')} and ${leaders.at(-1)}` : leaders.join(' and ');
     html += ` ${grew} of ${rated} products grew${leaders.length ? `, led by ${list}` : ''}.`;
   }
-  if (!a.per.cmpPageOk) html += ` <span class="pg-muted">Page comparisons are unavailable for this period because the comparison window falls before the ${state.data.migrationDate} site migration.</span>`;
+  if (a.per.comparing && !a.per.cmpPageOk) html += ` <span class="pg-muted">Page comparisons are unavailable for this period because the comparison window falls before the ${state.data.migrationDate} site migration.</span>`;
   document.getElementById('pg-headline').innerHTML = html;
 }
 
@@ -266,10 +330,12 @@ function kpi(label, value, deltaHtml, foot) {
 function renderKpis(a) {
   const { portfolio: pf } = a;
   const vs = `<span class="pg-vs">${compareInfo().short}</span>`;
-  const d = (v) => (v === null ? '<span class="delta new">n/a</span>' : `${deltaChip(v)} ${vs}`);
+  const comparing = a.per.comparing;
+  const d = (v) => (!comparing ? '' : v === null ? '<span class="delta new">n/a</span>' : `${deltaChip(v)} ${vs}`);
   const pts = pf.share !== null && pf.shareThen !== null ? (pf.share - pf.shareThen) * 100 : null;
-  const shareDelta =
-    pts === null ? '<span class="delta new">n/a</span>' : `<span class="delta ${Math.abs(pts) < 0.05 ? 'flat' : pts > 0 ? 'up' : 'down'}">${pts >= 0 ? '▲' : '▼'} ${Math.abs(pts).toFixed(1)} pts</span> ${vs}`;
+  const shareDelta = !comparing
+    ? ''
+    : pts === null ? '<span class="delta new">n/a</span>' : `<span class="delta ${Math.abs(pts) < 0.05 ? 'flat' : pts > 0 ? 'up' : 'down'}">${pts >= 0 ? '▲' : '▼'} ${Math.abs(pts).toFixed(1)} pts</span> ${vs}`;
   document.getElementById('pg-kpis').innerHTML = [
     kpi('Organic clicks', compact(pf.clicks), d(pf.change), state.scope === 'all' ? `${compact(pf.pageClicks)} product pages · ${compact(pf.contentClicks)} content` : 'Google Search Console'),
     kpi('Organic sessions', compact(pf.sessions.now), d(pf.sessions.change), 'GA4 · Organic Search'),
@@ -344,7 +410,7 @@ function renderChart(a) {
     }
   }
   const labels = datasets[0]?._labels || [];
-  const gran = cur.b - cur.a + 1 <= 31 ? 'daily' : cur.b - cur.a + 1 <= 120 ? 'weekly' : 'monthly';
+  const gran = cur.b - cur.a + 1 <= 62 ? 'daily' : cur.b - cur.a + 1 <= 120 ? 'weekly' : 'monthly';
   document.getElementById('pg-chart-title').textContent = focus ? `${focus.label}: ${gran} ${metric.long}` : `${gran[0].toUpperCase()}${gran.slice(1)} ${metric.long} by product`;
   document.getElementById('pg-chart-sub').innerHTML =
     `${metric.source}${metric.pageBased ? ` · ${scopeInfo().long}` : ''} · ${a.per.label(cur)}` +
@@ -357,22 +423,42 @@ function renderChart(a) {
 
 function renderTopPages(a, focus) {
   const el = document.getElementById('pg-top-pages');
-  const list = focus?.topPages?.[state.preset] || [];
-  const rows = list
-    .filter((p) => state.scope === 'all' || (state.scope === 'pages') === (p.kind === 'Product page'))
-    .map((p) => {
-      const change = p.clicksPrev > 0 ? deltaChip(changePct(p.clicks, p.clicksPrev)) : '<span class="delta new">New</span>';
-      return `<tr><td class="pg-tp-path"><a href="${esc(p.url)}" target="_blank" rel="noopener">/${esc(p.path)}/</a></td>
+  if (!focus) {
+    el.innerHTML = '';
+    return;
+  }
+  const list = (a.per.presetKey && focus.topPages?.[a.per.presetKey]) || [];
+  const shown = list.filter((p) => state.scope === 'all' || (state.scope === 'pages') === (p.kind === 'Product page'));
+  const change = (now, prev) => (prev > 0 ? deltaChip(changePct(now, prev)) : now > 0 ? '<span class="delta new">New</span>' : '<span class="pg-muted">—</span>');
+  const rows = shown
+    .map(
+      (p) => `<tr><td class="pg-tp-path"><a href="${esc(p.url)}" target="_blank" rel="noopener">/${esc(p.path)}/</a></td>
         <td><span class="pg-kind ${p.kind === 'Product page' ? 'pg-kind--page' : ''}">${esc(p.kind)}</span></td>
-        <td class="num"><strong>${formatNumber(p.clicks)}</strong></td><td class="num">${a.per.cmpPageOk || state.compare === 'yoy' ? change : '—'}</td>
-        <td class="num">${formatNumber(p.sessions)}</td><td class="num">${formatNumber(p.aiSessions || 0)}</td></tr>`;
-    })
+        <td class="num"><strong>${formatNumber(p.clicks)}</strong></td><td class="num">${change(p.clicks, p.clicksPrev)}</td>
+        <td class="num">${formatNumber(p.sessions)}</td><td class="num">${formatNumber(p.aiSessions || 0)}</td></tr>`
+    )
     .join('');
-  el.innerHTML =
-    focus && rows
-      ? `<h3 class="pg-tp-title">Top pages for ${esc(focus.label)} · ${a.per.preset.label.toLowerCase()}</h3>
-      <div class="pg-tp-wrap"><table class="report-table pg-table pg-tp"><thead><tr><th>Page</th><th>Type</th><th class="num">Clicks</th><th class="num">vs prior period</th><th class="num">Organic sessions</th><th class="num">AI sessions</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : '';
+  const sumOf = (k) => shown.reduce((t, p) => t + (p[k] || 0), 0);
+  const pagesCounted = (state.scope !== 'content' ? 1 : 0) + (state.scope !== 'pages' ? focus.contentPages : 0);
+  const subtotal = shown.length
+    ? `<tr class="pg-subtotal"><td>Top ${shown.length} pages shown</td><td></td>
+        <td class="num"><strong>${formatNumber(sumOf('clicks'))}</strong></td><td class="num">${change(sumOf('clicks'), sumOf('clicksPrev'))}</td>
+        <td class="num">${formatNumber(sumOf('sessions'))}</td><td class="num">${formatNumber(sumOf('aiSessions'))}</td></tr>`
+    : '';
+  // Totals come from the daily series, so they cover every page and any date range.
+  const totalChange = !a.per.comparing ? '' : focus.clicksThen === 0 && focus.clicks > 0 ? '<span class="delta new">New</span>' : chip(focus.change, '<span class="pg-muted">n/a</span>');
+  const what = state.scope === 'pages' ? 'product pages' : state.scope === 'content' ? 'associated content' : 'pages';
+  const detail = state.scope === 'pages' ? 'Everything under /products/' : `${formatNumber(pagesCounted)} pages${state.scope === 'all' ? ' (product pages + tagged content)' : ''}`;
+  const total = `<tr class="pg-total"><td><div class="pg-prod">All ${esc(focus.label)} ${what}</div><div class="pg-fam">${detail}</div></td><td></td>
+      <td class="num"><strong>${formatNumber(focus.clicks)}</strong></td><td class="num">${totalChange}</td>
+      <td class="num">${formatNumber(focus.sessions.now)}</td><td class="num">${formatNumber(focus.ai.now)}</td></tr>`;
+  const note = a.per.presetKey
+    ? ''
+    : '<p class="pg-sub pg-tp-note">Page-by-page detail is prepared for the preset periods; pick one to see individual pages. The total below covers your custom range.</p>';
+  const cmpHead = a.per.presetKey ? 'vs prior period' : a.per.comparing ? compareInfo().short : '';
+  el.innerHTML = `<h3 class="pg-tp-title">Top pages for ${esc(focus.label)} · ${esc(a.per.presetKey ? a.per.name.toLowerCase() : a.per.phrase)}</h3>${note}
+      <div class="pg-tp-wrap"><table class="report-table pg-table pg-tp"><thead><tr><th>Page</th><th>Type</th><th class="num">Clicks</th><th class="num">${cmpHead}</th><th class="num">Organic sessions</th><th class="num">AI sessions</th></tr></thead>
+      <tbody>${rows}</tbody><tfoot>${subtotal}${total}</tfoot></table></div>`;
 }
 
 function renderContentTypes(a) {
@@ -380,7 +466,7 @@ function renderContentTypes(a) {
   const types = a.contentTypes.filter((t) => t.now > 0);
   section.hidden = state.scope === 'pages' || !types.length;
   if (section.hidden) return;
-  document.getElementById('pg-types-sub').textContent = `Organic clicks by page type, all products, ${a.per.preset.label.toLowerCase()} ${compareInfo().short}.`;
+  document.getElementById('pg-types-sub').textContent = `Organic clicks by page type, all products, ${a.per.phrase}${a.per.comparing ? ` ${compareInfo().short}` : ''}.`;
   const items = [...(state.scope === 'all' ? [{ label: 'Product pages', now: a.pageType.now, change: a.pageType.change, page: true }] : []), ...types];
   const max = Math.max(...items.map((t) => t.now), 1);
   document.getElementById('pg-types').innerHTML = items
@@ -410,6 +496,7 @@ function renderAi(a) {
   drawChart('pg-ai-chart', datasets[0]?._labels || [], datasets);
 
   // Table: one row per product.
+  if (state.aiSort.key === 'change' && !a.per.comparing) state.aiSort = { key: 'total', dir: -1 };
   const { key, dir } = state.aiSort;
   const get = (p) => (key === 'label' ? p.label.toLowerCase() : key === 'total' ? p.ai.now : key === 'change' ? p.ai.change : key === 'aiKeyEvents' ? p.aiKeyEvents : key === 'aiShare' ? p.aiShare : p.assistants[key]);
   const rows = [...a.products].sort((x, y) => {
@@ -423,7 +510,7 @@ function renderAi(a) {
     { key: 'label', label: 'Product' },
     ...assistants.map((as) => ({ key: as.key, label: as.label, num: true })),
     { key: 'total', label: 'Total AI<br><span>sessions</span>', num: true },
-    { key: 'change', label: `Change<br><span>${compareInfo().short}</span>`, num: true },
+    ...(a.per.comparing ? [{ key: 'change', label: `Change<br><span>${compareInfo().short}</span>`, num: true }] : []),
     { key: 'aiKeyEvents', label: 'Key events<br><span>from AI</span>', num: true },
     { key: 'aiShare', label: 'AI share<br><span>of search + AI</span>', num: true },
   ];
@@ -436,7 +523,7 @@ function renderAi(a) {
       <td><div class="pg-prod">${esc(p.label)}</div><div class="pg-fam">${esc(p.family || '')}</div></td>
       ${assistants.map((as) => `<td class="num pg-heat" ${p.assistants[as.key] ? heat(p.assistants[as.key]) : ''}>${p.assistants[as.key] ? formatNumber(p.assistants[as.key]) : '<span class="pg-muted">0</span>'}</td>`).join('')}
       <td class="num"><strong>${formatNumber(p.ai.now)}</strong></td>
-      <td class="num">${p.ai.then === null ? '<span class="pg-muted">—</span>' : p.ai.then === 0 && p.ai.now > 0 ? '<span class="delta new">New</span>' : chip(p.ai.change, '<span class="pg-muted">—</span>')}</td>
+      ${!a.per.comparing ? '' : `<td class="num">${p.ai.then === null ? '<span class="pg-muted">—</span>' : p.ai.then === 0 && p.ai.now > 0 ? '<span class="delta new">New</span>' : chip(p.ai.change, '<span class="pg-muted">—</span>')}</td>`}
       <td class="num">${formatNumber(p.aiKeyEvents)}</td>
       <td class="num">${(p.aiShare * 100).toFixed(1)}%</td></tr>`
     )
@@ -444,7 +531,7 @@ function renderAi(a) {
   const totA = Object.fromEntries(assistants.map((as) => [as.key, a.products.reduce((s, p) => s + p.assistants[as.key], 0)]));
   const pf = a.portfolio;
   const foot = `<tr class="pg-total"><td><div class="pg-prod">All products</div></td>${assistants.map((as) => `<td class="num">${formatNumber(totA[as.key])}</td>`).join('')}
-    <td class="num"><strong>${formatNumber(pf.ai.now)}</strong></td><td class="num">${chip(pf.ai.change, '—')}</td>
+    <td class="num"><strong>${formatNumber(pf.ai.now)}</strong></td>${a.per.comparing ? `<td class="num">${chip(pf.ai.change, '—')}</td>` : ''}
     <td class="num">${formatNumber(a.products.reduce((s, p) => s + p.aiKeyEvents, 0))}</td>
     <td class="num">${pf.sessions.now + pf.ai.now ? ((pf.ai.now / (pf.sessions.now + pf.ai.now)) * 100).toFixed(1) : 0}%</td></tr>`;
   const wrap = document.getElementById('pg-ai-table');
@@ -471,13 +558,25 @@ function leaderCard(title, p, big, sub, values) {
 
 function renderLeaders(a) {
   const ps = a.products;
-  const min = MIN_LEADER[state.preset] || 200;
+  const min = Math.max(40, Math.round(a.per.len * MIN_LEADER_PER_DAY));
   const vs = compareInfo().short;
   const fastest = ps.filter((p) => p.change !== null && p.clicksThen >= min && p.change > 0).sort((x, y) => y.change - x.change)[0];
   const biggest = ps.filter((p) => p.clickGain > 0 && p.clicksThen >= min).sort((x, y) => y.clickGain - x.clickGain)[0];
   const aiLead = ps.filter((p) => p.ai.now > 0).sort((x, y) => y.ai.now - x.ai.now)[0];
   const el = document.getElementById('pg-leaders');
-  el.innerHTML = [
+  document.getElementById('pg-leaders-title').textContent = a.per.comparing ? 'Growth leaders' : 'Leaders';
+  if (!a.per.comparing) {
+    // Nothing to grow against: show who is biggest instead.
+    const top = (f) => [...ps].sort((x, y) => f(y) - f(x))[0];
+    const byClicks = top((p) => p.clicks);
+    const byDemand = top((p) => p.demand.now);
+    const byAi = top((p) => p.ai.now);
+    el.innerHTML = [
+      leaderCard('Most organic clicks', byClicks, compact(byClicks.clicks), `${Math.round(byClicks.mix * 100)}% of all product clicks`, byClicks.trend),
+      leaderCard('Most product-name searches', byDemand, compact(byDemand.demand.now), `searches naming ${esc(byDemand.label)}`, bucketize(byDemand.series.demand.impressions, a.per.cur).map((b) => b.v)),
+      leaderCard('Most AI-referred traffic', byAi, formatNumber(byAi.ai.now), 'sessions from AI assistants', bucketize(arrFor(byAi.series, 'ai'), a.per.cur).map((b) => b.v)),
+    ].join('');
+  } else el.innerHTML = [
     leaderCard('Fastest-growing product', fastest, fastest ? signedPct(fastest.change) : '', fastest ? `${formatNumber(fastest.clicks)} organic clicks, ${vs}` : '', fastest?.trend || []),
     leaderCard('Biggest gain in clicks', biggest, biggest ? `+${formatNumber(biggest.clickGain)}` : '', biggest ? `more organic clicks ${vs} (${signedPct(biggest.change)})` : '', biggest?.trend || []),
     leaderCard('Most AI-referred traffic', aiLead, aiLead ? formatNumber(aiLead.ai.now) : '', aiLead ? `sessions from AI assistants${aiLead.ai.change !== null ? ` (${signedPct(aiLead.ai.change)} ${vs})` : ''}` : '', aiLead ? bucketize(arrFor(aiLead.series, 'ai'), a.per.cur).map((b) => b.v) : []),
@@ -491,18 +590,20 @@ function renderLeaders(a) {
 const COLUMNS = [
   { key: 'label', label: 'Product', get: (p) => p.label.toLowerCase() },
   { key: 'clicks', label: 'Organic clicks', num: true, get: (p) => p.clicks },
-  { key: 'change', label: 'Change<br><span>CMP</span>', num: true, get: (p) => p.change },
+  { key: 'change', label: 'Change<br><span>CMP</span>', num: true, get: (p) => p.change, cmpOnly: true },
   { key: 'contentShare', label: 'From content<br><span>vs product pages</span>', num: true, scope: 'all', get: (p) => p.contentShare },
   { key: 'sessions', label: 'Organic sessions<br><span>GA4</span>', num: true, get: (p) => p.sessions.now },
   { key: 'keyEvents', label: 'Key events<br><span>GA4</span>', num: true, get: (p) => p.keyEvents.now },
   { key: 'ai', label: 'AI sessions', num: true, get: (p) => p.ai.now },
-  { key: 'demand', label: 'Search demand<br><span>CMP</span>', num: true, get: (p) => p.demand.change },
+  { key: 'demand', label: 'Search demand<br><span>CMP</span>', num: true, get: (p) => p.demand.change, cmpOnly: true },
+  { key: 'demandNow', label: 'Search demand<br><span>impressions</span>', num: true, get: (p) => p.demand.now, noCmpOnly: true },
   { key: 'mix', label: 'Share of<br><span>product clicks</span>', num: true, get: (p) => p.mix },
   { key: 'trend', label: 'Trend<br><span>this period</span>', nosort: true },
 ];
 
 function renderTable(a) {
-  const cols = COLUMNS.filter((c) => !c.scope || c.scope === state.scope);
+  const cmpOn = a.per.comparing;
+  const cols = COLUMNS.filter((c) => (!c.scope || c.scope === state.scope) && !(c.cmpOnly && !cmpOn) && !(c.noCmpOnly && cmpOn));
   if (!cols.some((c) => c.key === state.sort.key)) state.sort = { key: 'clicks', dir: -1 };
   const { key, dir } = state.sort;
   const get = cols.find((c) => c.key === key).get;
@@ -518,7 +619,7 @@ function renderTable(a) {
   const head = cols
     .map((c) => `<th data-key="${c.key}" class="${c.num ? 'num' : ''} ${c.key === key ? 'sorted' : ''}" ${c.key === key ? `data-dir="${dir > 0 ? '▲' : '▼'}"` : ''}>${c.label.replace('CMP', compareInfo().short)}</th>`)
     .join('');
-  const small = (v) => (v === null ? '' : `<small class="${v >= 0 ? 'pg-up' : 'pg-down'}">${signedPct(v)}</small>`);
+  const small = (v) => (v === null || !cmpOn ? '' : `<small class="${v >= 0 ? 'pg-up' : 'pg-down'}">${signedPct(v)}</small>`);
   const cell = {
     label: (p) => `<td><div class="pg-prod">${esc(p.label)}</div><div class="pg-fam">${esc(p.family || '')}${p.contentPages ? ` · ${p.contentPages} tagged pages` : ''}</div></td>`,
     clicks: (p) => `<td class="num"><strong>${formatNumber(p.clicks)}</strong></td>`,
@@ -528,6 +629,7 @@ function renderTable(a) {
     keyEvents: (p) => `<td class="num">${formatNumber(p.keyEvents.now)} ${small(p.keyEvents.change)}</td>`,
     ai: (p) => `<td class="num">${formatNumber(p.ai.now)} ${small(p.ai.change)}</td>`,
     demand: (p) => `<td class="num">${chip(p.demand.change, '<span class="pg-muted">—</span>')}</td>`,
+    demandNow: (p) => `<td class="num">${formatNumber(p.demand.now)}</td>`,
     mix: (p) => `<td class="num"><div class="pg-bar"><span style="width:${((p.mix / maxMix) * 100).toFixed(1)}%"></span></div>${(p.mix * 100).toFixed(1)}%</td>`,
     trend: (p) => `<td>${sparkline(p.trend)}</td>`,
   };
@@ -540,6 +642,7 @@ function renderTable(a) {
     keyEvents: () => `<td class="num">${formatNumber(pf.keyEvents.now)} ${small(pf.keyEvents.change)}</td>`,
     ai: () => `<td class="num">${formatNumber(pf.ai.now)} ${small(pf.ai.change)}</td>`,
     demand: () => `<td class="num">${chip(pf.demand.change, '—')}</td>`,
+    demandNow: () => `<td class="num">${formatNumber(pf.demand.now)}</td>`,
     mix: () => '<td class="num">100%</td>',
     trend: () => '<td></td>',
   };
@@ -571,7 +674,7 @@ function setFocus(key, scrollTo = null) {
 function renderMethod(a) {
   const d = state.data;
   const items = [
-    `<strong>Periods.</strong> Presets end on ${fmtDay(a.per.n - 1)}, the latest day Google has finished processing. "vs previous period" compares with the same number of days immediately before; "vs last year" with the same days 52 weeks earlier. Search Console and GA4 keep about 16 months, so some comparisons are unavailable.`,
+    `<strong>Periods.</strong> Data runs from ${fmtDay(0)} to ${fmtDay(a.per.n - 1)}, the latest day Google has finished processing; presets end on that day and a custom range can be any span within it. "vs previous period" compares with the same number of days immediately before; "vs last year" with the same days 52 weeks earlier. Search Console and GA4 keep about 16 months, so some comparisons are unavailable.`,
     `<strong>Product pages</strong> are everything under <code>/products/&lt;product&gt;/</code>, in every language.`,
     `<strong>Associated content</strong> is every other page tagged with the product in Sanity (the CMS): blog posts, guides, webinars, free tools, news and so on${d.sanity?.mappedPaths ? ` - ${formatNumber(d.sanity.mappedPaths)} pages at the last refresh` : ''}. New posts count as soon as they are tagged. A page tagged with several products has its traffic split equally between them, so product totals add up.`,
     `<strong>Clicks</strong> come from Google Search Console. <strong>Organic sessions and key events</strong> come from GA4: Organic Search sessions whose landing page was one of the product's pages; key events are GA4 ${d.keyEventMetric === 'conversions' ? 'conversions' : 'key events'} (demo, trial and download actions) in those sessions.`,
@@ -595,7 +698,9 @@ function renderAll() {
   renderAi(a);
   renderMethod(a);
   try {
-    const params = new URLSearchParams({ period: state.preset, compare: state.compare, scope: state.scope });
+    const params = new URLSearchParams(state.custom ? { from: state.custom.from, to: state.custom.to } : { period: state.preset });
+    params.set('compare', state.compare);
+    params.set('scope', state.scope);
     history.replaceState(null, '', `?${params}`);
   } catch {
     /* sandboxed previews */
@@ -613,6 +718,8 @@ export async function bootProductsPage() {
     state.data = data;
     const q = new URLSearchParams(location.search);
     if (data.presets.some((p) => p.key === q.get('period'))) state.preset = q.get('period');
+    const iso = /^\d{4}-\d{2}-\d{2}$/;
+    if (iso.test(q.get('from') || '') && iso.test(q.get('to') || '')) state.custom = { from: q.get('from'), to: q.get('to') };
     if (COMPARES.some((c) => c.key === q.get('compare'))) state.compare = q.get('compare');
     if (SCOPES.some((s) => s.key === q.get('scope'))) state.scope = q.get('scope');
     setUpdatedBadge(data.generatedAt, data.sample);

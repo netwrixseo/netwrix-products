@@ -28,7 +28,7 @@ export function renderFooter() {
   if (!footer) return;
   footer.innerHTML = `
     <div class="site-footer">
-      <div class="site-footer__credit">Created &amp; managed by Netwrix's SEO Team</div>
+      <div class="site-footer__credit">Created &amp; managed by Netwrix's SEO Team, with help from the amazing Mariel Grinstein</div>
       GA4 &amp; Search Console data refreshed daily via GitHub Actions
     </div>
   `;
