@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Netwrix — Organic Growth by Product</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" href="favicon.png" type="image/png" />
+  <link rel="stylesheet" href="assets/style.css" />
+  <script src="assets/vendor/chart.umd.js" defer></script>
+</head>
+<body>
+  <div id="app-header"></div>
+
+  <main class="container">
+    <div class="page-head">
+      <div class="pg-eyebrow" id="pg-period">Organic search · GA4 + Google Search Console</div>
+      <h1>Organic growth by product</h1>
+      <p id="pg-headline">Loading…</p>
+    </div>
+
+    <div class="stat-grid pg-kpis" id="pg-kpis"></div>
+
+    <section class="pg-card">
+      <div class="pg-card__head">
+        <div>
+          <h2 class="section-title" id="pg-chart-title">Monthly organic clicks by product</h2>
+          <p class="pg-sub" id="pg-chart-sub"></p>
+        </div>
+        <div class="pg-toggle" id="pg-metric" role="tablist" aria-label="Metric"></div>
+      </div>
+      <div class="pg-chart"><canvas id="pg-trend"></canvas></div>
+    </section>
+
+    <h2 class="section-title">Growth leaders</h2>
+    <div class="pg-leaders" id="pg-leaders"></div>
+
+    <h2 class="section-title">Every product</h2>
+    <p class="pg-sub" style="margin-top:-8px">Click a product to chart it on its own. Click a column heading to sort.</p>
+    <div class="table-wrap" id="pg-table"><div class="loading-state">Loading…</div></div>
+
+    <details class="pg-method">
+      <summary>How these numbers are measured</summary>
+      <ul id="pg-method-list"></ul>
+    </details>
+  </main>
+
+  <div id="app-footer"></div>
+
+  <script type="module">
+    import { bootProductsPage } from './assets/products.js';
+    bootProductsPage();
+  </script>
+</body>
+</html>

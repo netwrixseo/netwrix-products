@@ -1,0 +1,22 @@
+{
+  "_comment": "Products shown on the 'Organic growth by product' page. `paths` are the URL slugs under /<lang>/products/ that count as this product's pages, in every language. `legacyPaths` (optional) are pre-migration paths (e.g. 'auditor.html') so months before the October 2025 migration are counted too - without them, page metrics for those months read low and are not compared. `demand` is a regular expression (RE2, lowercase) matched against Search Console queries to measure how many people search for the product by name; it is unaffected by the migration. `family` groups products in the chart legend.",
+  "products": [
+    { "key": "auditor", "label": "Auditor", "family": "Data Security", "paths": ["auditor"], "demand": "netwrix auditor" },
+    { "key": "access-analyzer", "label": "Access Analyzer", "family": "Data Security", "paths": ["access-analyzer"], "demand": "netwrix access analyzer|stealth ?audit|netwrix enterprise auditor" },
+    { "key": "data-classification", "label": "Data Classification", "family": "Data Security", "paths": ["data-classification"], "demand": "netwrix data classification|concept ?searching" },
+    { "key": "endpoint-protector", "label": "Endpoint Protector", "family": "Data Security", "paths": ["endpoint-protector"], "demand": "endpoint protector|cososys" },
+    { "key": "change-tracker", "label": "Change Tracker", "family": "Data Security", "paths": ["change-tracker"], "demand": "change tracker|nnt change" },
+    { "key": "1secure", "label": "1Secure", "family": "Data Security", "paths": ["1secure", "1secure-msps"], "demand": "1 ?secure" },
+    { "key": "privilege-secure", "label": "Privilege Secure", "family": "Identity Security", "paths": ["privilege-secure"], "demand": "privilege secure|sbpam" },
+    { "key": "pingcastle", "label": "PingCastle", "family": "Identity Security", "paths": ["pingcastle"], "demand": "ping ?castle" },
+    { "key": "identity-manager", "label": "Identity Manager", "family": "Identity Security", "paths": ["identity-manager", "identity-manager-connectors"], "demand": "netwrix identity manager|usercube" },
+    { "key": "directory-manager", "label": "Directory Manager", "family": "Identity Security", "paths": ["directory-manager"], "demand": "netwrix directory manager|groupid|imanami" },
+    { "key": "threat-manager", "label": "Threat Manager", "family": "Identity Security", "paths": ["threat-manager"], "demand": "netwrix threat manager|stealth ?defend" },
+    { "key": "threat-prevention", "label": "Threat Prevention", "family": "Identity Security", "paths": ["threat-prevention"], "demand": "netwrix threat prevention|stealth ?intercept" },
+    { "key": "identity-recovery", "label": "Recovery for AD", "family": "Identity Security", "paths": ["identity-recovery-software"], "demand": "netwrix recovery|recovery for active directory" },
+    { "key": "password-secure", "label": "Password Secure", "family": "Identity Security", "paths": ["password-secure"], "demand": "netwrix password secure|password ?safe netwrix|netwrix password ?safe" },
+    { "key": "password-policy-enforcer", "label": "Password Policy Enforcer", "family": "Identity Security", "paths": ["password-policy-enforcer"], "demand": "password policy enforcer|anixis" },
+    { "key": "policypak", "label": "PolicyPak", "family": "Endpoint Management", "paths": ["netwrix-policypak"], "demand": "policy ?pak|endpoint policy manager" },
+    { "key": "strongpoint", "label": "Strongpoint", "family": "Endpoint Management", "paths": ["strongpoint"], "demand": "strongpoint" }
+  ]
+}

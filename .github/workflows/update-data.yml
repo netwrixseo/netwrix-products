@@ -1,0 +1,44 @@
+name: Update product data
+
+on:
+  schedule:
+    # 12:30 UTC daily. Netlify redeploys when this pushes.
+    - cron: '30 12 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-and-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm test
+      - name: Fetch GA4 + Search Console data by product
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+          GA4_PROPERTY_ID: ${{ secrets.GA4_PROPERTY_ID }}
+          GSC_SITE_URL: ${{ secrets.GSC_SITE_URL }}
+        run: npm run fetch-data
+      - name: Commit and push updated data
+        run: |
+          git config user.name "netwrix-seo-bot"
+          git config user.email "actions@github.com"
+          git add public/data
+          if git diff --cached --quiet; then
+            echo "No data changes."
+          else
+            git commit -m "chore: daily product data refresh"
+            git push origin HEAD:${{ github.ref_name }}
+          fi

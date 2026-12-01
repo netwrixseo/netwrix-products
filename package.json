@@ -1,0 +1,17 @@
+{
+  "name": "netwrix-products",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Organic growth by product: monthly GA4 + Search Console performance per Netwrix product, built by GitHub Actions and served as a static site on Netlify.",
+  "type": "module",
+  "scripts": {
+    "fetch-data": "node scripts/fetch-products.mjs",
+    "sample-data": "node scripts/generate-sample-products.mjs",
+    "test": "node scripts/test-products.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@google-analytics/data": "^7.0.0",
+    "googleapis": "^144.0.0"
+  }
+}
