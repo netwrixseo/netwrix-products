@@ -503,9 +503,11 @@ function renderTopPages(a, focus) {
   const total = `<tr class="pg-total"><td><div class="pg-prod">All ${esc(focus.label)} ${what}</div><div class="pg-fam">${detail}</div></td><td></td>
       <td class="num"><strong>${formatNumber(focus.clicks)}</strong></td><td class="num">${totalChange}</td>
       <td class="num">${formatNumber(focus.sessions.now)}</td><td class="num">${formatNumber(focus.ai.now)}</td></tr>`;
-  const note = a.per.presetKey
-    ? ''
-    : '<p class="pg-sub pg-tp-note">Page-by-page detail is prepared for the preset periods; pick one to see individual pages. The total below covers your custom range.</p>';
+  const note = !a.per.presetKey
+    ? '<p class="pg-sub pg-tp-note">Page-by-page detail is prepared for the preset periods; pick one to see individual pages. The total below covers your custom range.</p>'
+    : geoInfo().type === 'country'
+      ? `<p class="pg-sub pg-tp-note">Page-by-page detail is prepared for regions; pick ${esc(state.geos.find((g) => g.key === geoInfo().region)?.label || 'its region')} to see individual pages. The total below covers ${esc(geoInfo().label)}.</p>`
+      : '';
   const cmpHead = a.per.presetKey ? 'vs prior period' : a.per.comparing ? compareInfo().short : '';
   el.innerHTML = `<h3 class="pg-tp-title">Top pages for ${esc(focus.label)} · ${esc(a.per.presetKey ? a.per.name.toLowerCase() : a.per.phrase)}</h3>${note}
       <div class="pg-tp-wrap"><table class="report-table pg-table pg-tp"><thead><tr><th>Page</th><th>Type</th><th class="num">Clicks</th><th class="num">${cmpHead}</th><th class="num">Organic sessions</th><th class="num">AI sessions</th></tr></thead>

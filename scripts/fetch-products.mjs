@@ -28,9 +28,14 @@ import { fetchTaggedContent, buildContentMap, pathKey, isProductPath, contentTyp
 import { AI_ASSISTANTS, AI_SOURCE_REGEX, aiAssistantFor } from './lib/ai.mjs';
 import { REGIONS, countryFor, geoKeysFor, pickBreakout, gscCountryRegex, countriesInRegion, encodeZeros } from './lib/geo.mjs';
 import { createLimiter } from './lib/pLimit.mjs';
+import { createCache, segmented } from './lib/cache.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'public', 'data');
+const CACHE_DIR = path.join(__dirname, '..', '.cache', 'api');
+// Search Console's load quota is the tight one; GA4 tolerates more.
+const gscLimit = createLimiter(Number(process.env.GSC_CONCURRENCY || 2));
+const ga4Limit = createLimiter(Number(process.env.GA4_CONCURRENCY || 4));
 const REQUIRED_ENV = ['GOOGLE_SERVICE_ACCOUNT_KEY', 'GA4_PROPERTY_ID', 'GSC_SITE_URL'];
 const TOP_PAGES = 10;
 const products = productConfig.products;
@@ -57,10 +62,12 @@ async function withRetry(fn, label) {
       return await fn();
     } catch (err) {
       const msg = String(err.message || err);
-      const retryable = /quota|exhausted|rate|429|503|500|backend|deadline|unavailable|ECONNRESET|socket hang up/i.test(msg);
-      if (!retryable || attempt >= 5) throw err;
-      const wait = Math.min(120000, 5000 * 2 ** attempt);
-      console.warn(`[products] ${label}: ${msg.slice(0, 120)} - retrying in ${wait / 1000}s`);
+      const retryable = /quota|exhausted|rate|429|50[0234]|server error|backend|deadline|unavailable|ECONNRESET|ETIMEDOUT|socket hang up/i.test(msg);
+      if (!retryable || attempt >= 8) throw err;
+      // Load-quota errors clear on Google's side within minutes, not seconds.
+      const base = /load quota/i.test(msg) ? 30000 : 5000;
+      const wait = Math.min(300000, base * 2 ** attempt);
+      console.warn(`[products] ${label}: ${msg.replace(/\s+/g, ' ').slice(0, 120)} - retrying in ${wait / 1000}s`);
       await sleep(wait);
     }
   }
@@ -74,7 +81,7 @@ async function gscQuery(webmasters, siteUrl, { start, end }, dimensions, filters
   for (let startRow = 0; ; startRow += 25000) {
     const { data } = await withRetry(
       () =>
-        webmasters.searchanalytics.query({
+        gscLimit(() => webmasters.searchanalytics.query({
           siteUrl,
           requestBody: {
             startDate: start,
@@ -84,7 +91,7 @@ async function gscQuery(webmasters, siteUrl, { start, end }, dimensions, filters
             rowLimit: 25000,
             startRow,
           },
-        }),
+        })),
       'gsc'
     );
     const batch = data.rows || [];
@@ -129,12 +136,12 @@ async function ga4Traffic(client, propertyId, { start, end }, dims, { landingReg
   for (let offset = 0; ; offset += 100000) {
     let response;
     try {
-      [response] = await withRetry(() => request(keyEventMetric, offset), 'ga4');
+      [response] = await withRetry(() => ga4Limit(() => request(keyEventMetric, offset)), 'ga4');
     } catch (err) {
       if (keyEventMetric !== 'keyEvents' || !/keyEvents/i.test(err.message)) throw err;
       console.warn('[products] keyEvents metric rejected; falling back to conversions.');
       keyEventMetric = 'conversions';
-      [response] = await withRetry(() => request(keyEventMetric, offset), 'ga4');
+      [response] = await withRetry(() => ga4Limit(() => request(keyEventMetric, offset)), 'ga4');
     }
     for (const r of response.rows || []) {
       const v = r.dimensionValues.map((x) => x.value);
@@ -167,7 +174,7 @@ async function perChunk(frags, fn, label) {
     try {
       return await fn(part);
     } catch (err) {
-      if (part.length > 1 && /regex|regular expression|too long|invalid|400/i.test(err.message)) {
+      if (part.length > 1 && /regex|regular expression|too long|invalid argument|\b400\b/i.test(err.message) && !/quota|server error|50\d/i.test(err.message)) {
         const mid = Math.ceil(part.length / 2);
         return [...(await run(part.slice(0, mid))), ...(await run(part.slice(mid)))];
       }
@@ -210,7 +217,11 @@ async function main() {
   await auth.authorize();
   const webmasters = google.searchconsole({ version: 'v1', auth });
   const ga4 = new BetaAnalyticsDataClient({ credentials });
-  const limit = createLimiter(Number(process.env.FETCH_CONCURRENCY || 5));
+  const limit = createLimiter(Number(process.env.FETCH_CONCURRENCY || 6));
+  const cache = createCache(CACHE_DIR);
+  // Long ranges are fetched month by month so settled months come from the cache.
+  const gscSeg = (key, dims, filters) => segmented(cache, `gsc|${siteUrl}|${dims}|${JSON.stringify(filters)}|${key}`, win, now, (seg) => gscQuery(webmasters, siteUrl, seg, dims, filters));
+  const ga4Seg = (key, dims, opts = {}) => segmented(cache, `ga4|${propertyId}|${dims}|${JSON.stringify(opts)}|${key}`, win, now, (seg) => ga4Traffic(ga4, propertyId, seg, dims, opts));
 
   // Which countries get their own view: the biggest markets by organic clicks
   // over the last 12 months, with enough EMEA countries for the EMEA focus.
@@ -236,10 +247,10 @@ async function main() {
       limit(async () => {
         const gsc = await perChunk(
           g.frags,
-          (c) => gscQuery(webmasters, siteUrl, win, ['date', 'country'], [{ dimension: 'page', operator: 'includingRegex', expression: gscRegex(c) }]),
+          (c) => gscSeg('group', ['date', 'country'], [{ dimension: 'page', operator: 'includingRegex', expression: gscRegex(c) }]),
           `gsc ${g.id}`
         );
-        const ga = await perChunk(g.frags, (c) => ga4Traffic(ga4, propertyId, win, ['date', 'countryId'], { landingRegex: ga4Regex(c) }), `ga4 ${g.id}`);
+        const ga = await perChunk(g.frags, (c) => ga4Seg('group', ['date', 'countryId'], { landingRegex: ga4Regex(c) }), `ga4 ${g.id}`);
         const label = g.bucket === 'content' ? contentTypeLabel(g.type) : null;
         for (const r of gsc) {
           const i = dayIdx.get(r.keys[0]);
@@ -282,7 +293,7 @@ async function main() {
     ...products.map((p) =>
       p.demand
         ? limit(async () => {
-            const rows = await gscQuery(webmasters, siteUrl, win, ['date', 'country'], [{ dimension: 'query', operator: 'includingRegex', expression: p.demand }]);
+            const rows = await gscSeg('demand', ['date', 'country'], [{ dimension: 'query', operator: 'includingRegex', expression: p.demand }]);
             for (const r of rows) {
               const i = dayIdx.get(r.keys[0]);
               if (i === undefined) continue;
@@ -296,13 +307,13 @@ async function main() {
         : null
     ),
     limit(async () => {
-      for (const r of await gscQuery(webmasters, siteUrl, win, ['date', 'country'])) {
+      for (const r of await gscSeg('site', ['date', 'country'], [])) {
         const i = dayIdx.get(r.keys[0]);
         if (i !== undefined) for (const geo of geoKeysFor(r.keys[1], breakout)) siteSeries.get(geo).clicks[i] += r.clicks;
       }
     }),
     limit(async () => {
-      for (const r of await ga4Traffic(ga4, propertyId, win, ['date', 'countryId'])) {
+      for (const r of await ga4Seg('site', ['date', 'countryId'])) {
         const i = dayIdx.get(isoDate(r.dims[0]));
         if (i === undefined) continue;
         for (const geo of geoKeysFor(r.dims[1], breakout)) {
@@ -337,8 +348,10 @@ async function main() {
     };
   };
   const topPages = new Map(geos.map((g) => [g.key, Object.fromEntries(products.map((p) => [p.key, {}]))]));
+  // Page-level queries are Search Console's most expensive kind, so the
+  // per-page lists cover All and the regions; countries get series and totals.
   await Promise.all(
-    geos.flatMap((geo) =>
+    geos.filter((g) => g.type !== 'country').flatMap((geo) =>
       PRESETS.map((preset) =>
         limit(async () => {
           const r = presetRange(win.end, preset.days);
@@ -426,7 +439,7 @@ async function main() {
     const file = geo.key === 'all' ? path.join(DATA_DIR, 'products.json') : path.join(DATA_DIR, 'geo', `${geo.key}.json`);
     await writeFile(file, JSON.stringify(payload));
   }
-  console.log(`[products] Wrote ${geos.length} geography files.`);
+  console.log(`[products] Wrote ${geos.length} geography files. Cache: ${JSON.stringify(cache.stats())}.`);
 }
 
 main().catch((err) => {

@@ -2,8 +2,9 @@ name: Update product data
 
 on:
   schedule:
-    # 12:30 UTC daily. Netlify redeploys when this pushes.
-    - cron: '30 12 * * *'
+    # 04:30 UTC daily, clear of the SEO dashboard's 12:00 run, which shares the
+    # same Search Console quota. Netlify redeploys when this pushes.
+    - cron: '30 4 * * *'
   workflow_dispatch: {}
 
 concurrency:
@@ -25,12 +26,27 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npm test
+      # Settled months of API data, reused between runs (see scripts/lib/cache.mjs).
+      # Restored from the newest run and saved even when a run fails, so a run
+      # that hits Google's quota resumes where it stopped.
+      - name: Restore API cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: api-cache-${{ github.run_id }}
+          restore-keys: api-cache-
       - name: Fetch GA4 + Search Console data by product
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
           GA4_PROPERTY_ID: ${{ secrets.GA4_PROPERTY_ID }}
           GSC_SITE_URL: ${{ secrets.GSC_SITE_URL }}
         run: npm run fetch-data
+      - name: Save API cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: api-cache-${{ github.run_id }}
       - name: Commit and push updated data
         run: |
           git config user.name "netwrix-seo-bot"

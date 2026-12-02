@@ -109,3 +109,25 @@ assert.deepEqual(decodeZeros(encodeZeros(sample)), sample);
 assert.ok(new RegExp(gscCountryRegex(countriesInRegion('emea'))).test('gbr'));
 assert.ok(!new RegExp(gscCountryRegex(countriesInRegion('emea'))).test('usa'));
 console.log('test-products (geo): ok');
+
+// ---- cache segmentation ----
+import { monthSegments, isSettled, segmented } from './lib/cache.mjs';
+assert.deepEqual(monthSegments({ start: '2026-01-20', end: '2026-03-05' }), [
+  { start: '2026-01-20', end: '2026-01-31' },
+  { start: '2026-02-01', end: '2026-02-28' },
+  { start: '2026-03-01', end: '2026-03-05' },
+]);
+const nowT = new Date('2026-12-02T12:00:00Z');
+assert.ok(isSettled('2026-11-20', nowT) && !isSettled('2026-11-29', nowT));
+{
+  const store = new Map();
+  const mem = { get: async (k) => store.get(k), set: async (k, v) => store.set(k, v) };
+  let calls = 0;
+  const fetchSeg = async (seg) => (calls++, [seg.start]);
+  const w = { start: '2026-10-15', end: '2026-11-29' };
+  assert.deepEqual(await segmented(mem, 'k', w, nowT, fetchSeg), ['2026-10-15', '2026-11-01']);
+  assert.equal(calls, 2);
+  await segmented(mem, 'k', w, nowT, fetchSeg);
+  assert.equal(calls, 3, 'settled October is served from cache; open November is refetched');
+}
+console.log('test-products (cache): ok');
