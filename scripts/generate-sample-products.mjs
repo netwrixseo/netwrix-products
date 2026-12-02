@@ -10,6 +10,8 @@ import productConfig from '../config/products.json' with { type: 'json' };
 import site from '../config/site.json' with { type: 'json' };
 import { dailyWindow, dayRange, PRESETS } from './lib/products.mjs';
 import { AI_ASSISTANTS } from './lib/ai.mjs';
+import { REGIONS, encodeZeros } from './lib/geo.mjs';
+import { mkdir, rm } from 'node:fs/promises';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const win = dailyWindow(new Date());
@@ -74,12 +76,30 @@ const siteSeries = {
   ai: Object.fromEntries(AI_ASSISTANTS.map((a) => [a.key, sumAll((s, i) => (s.pages.ai[a.key][i] + s.content.ai[a.key][i]) * 1.5).map(Math.round)])),
 };
 
-await writeFile(
-  path.join(__dirname, '..', 'public', 'data', 'products.json'),
-  JSON.stringify({
-    version: 2, generatedAt: new Date().toISOString(), sample: true, migrationDate: site.migrationDate, start: win.start, end: win.end, keyEventMetric: 'keyEvents',
+// Geographies: regions and a few countries, as fixed shares of the total.
+const geos = [
+  { key: 'all', label: 'All regions', type: 'all', share: 1 },
+  ...REGIONS.map((r) => ({ key: r.key, label: r.label, type: 'region', share: { emea: 0.31, na: 0.46, latam: 0.06, apac: 0.17 }[r.key] })),
+  { key: 'us', label: 'United States', type: 'country', region: 'na', share: 0.41 },
+  { key: 'gb', label: 'United Kingdom', type: 'country', region: 'emea', share: 0.08 },
+  { key: 'de', label: 'Germany', type: 'country', region: 'emea', share: 0.05 },
+  { key: 'fr', label: 'France', type: 'country', region: 'emea', share: 0.03 },
+  { key: 'in', label: 'India', type: 'country', region: 'apac', share: 0.07 },
+];
+const scale = (o, f) => (Array.isArray(o) ? encodeZeros(o.map((v) => Math.round(v * f * (0.85 + rand() * 0.3)))) : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, scale(v, f)])));
+const dataDir = path.join(__dirname, '..', 'public', 'data');
+await rm(path.join(dataDir, 'geo'), { recursive: true, force: true });
+await mkdir(path.join(dataDir, 'geo'), { recursive: true });
+for (const geo of geos) {
+  const { share, ...meta } = geo;
+  const payload = {
+    version: 3, encoding: 'zero-runs', generatedAt: new Date().toISOString(), sample: true, geo: meta, migrationDate: site.migrationDate, start: win.start, end: win.end, keyEventMetric: 'keyEvents',
     presets: PRESETS, assistants: AI_ASSISTANTS.map(({ key, label }) => ({ key, label })), sanity: { documents: 0, mappedPaths: 0 },
-    site: { series: siteSeries }, products, errors: [],
-  })
-);
-console.log(`Wrote sample products.json (${products.length} products, ${n} days).`);
+    ...(geo.key === 'all' ? { geos: geos.map(({ share: _s, ...g }) => g) } : {}),
+    site: { series: scale(siteSeries, share) },
+    products: products.map((p) => ({ ...p, series: scale(p.series, share), topPages: JSON.parse(JSON.stringify(p.topPages)) })),
+    errors: [],
+  };
+  await writeFile(geo.key === 'all' ? path.join(dataDir, 'products.json') : path.join(dataDir, 'geo', `${geo.key}.json`), JSON.stringify(payload));
+}
+console.log(`Wrote sample data (${products.length} products, ${n} days, ${geos.length} geographies).`);

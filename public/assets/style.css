@@ -1419,3 +1419,9 @@ a.page-row:hover { background: rgba(88, 81, 219, 0.16); }
 .pg-subtotal td { padding: 11px 12px; color: var(--text-muted); border-top: 1px solid var(--border); font-size: 13px; }
 .pg-tp .pg-total td { white-space: normal; }
 .pg-tp-note { margin: 0 0 8px; }
+
+.pg-select--sm { min-width: 170px; }
+.pg-select:disabled { opacity: 0.5; cursor: default; }
+main.pg-loading { opacity: 0.55; pointer-events: none; transition: opacity 0.15s; }
+.pg-filter--date { flex-basis: 100%; }
+.pg-filterbar { gap: 16px 24px; }

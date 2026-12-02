@@ -31,7 +31,7 @@ const METRICS = [
   { key: 'demand', label: 'Search demand', long: 'searches naming the product (impressions)', source: 'Search Console', pageBased: false },
 ];
 
-const state = { data: null, preset: 'd90', custom: null, compare: 'prev', scope: 'all', metric: 'clicks', focus: null, sort: { key: 'clicks', dir: -1 }, aiSort: { key: 'total', dir: -1 }, charts: {} };
+const state = { data: null, geos: [], geo: 'all', geoCache: new Map(), preset: 'd90', custom: null, compare: 'prev', scope: 'all', metric: 'clicks', focus: null, sort: { key: 'clicks', dir: -1 }, aiSort: { key: 'total', dir: -1 }, charts: {} };
 
 // ---------- helpers ----------
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -81,6 +81,48 @@ function sparkline(values, { width = 110, height = 28, stretch = false } = {}) {
     <polyline points="${line}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round"/>
     <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="2.4" fill="${color}"/></svg>`;
 }
+
+// ---------- data loading ----------
+/** Zero-run decoding: a negative number stands for that many zeros. */
+function decodeZeros(arr) {
+  const out = [];
+  for (const v of arr) {
+    if (v < 0) for (let i = 0; i < -v; i++) out.push(0);
+    else out.push(v);
+  }
+  return out;
+}
+const decodeDeep = (o) => (Array.isArray(o) ? decodeZeros(o) : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, decodeDeep(v)])));
+
+async function loadGeo(key) {
+  if (state.geoCache.has(key)) return state.geoCache.get(key);
+  const url = key === 'all' ? 'data/products.json' : `data/geo/${encodeURIComponent(key)}.json`;
+  const res = await fetch(`${url}?v=${Date.now()}`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const data = await res.json();
+  if (data.version !== 3) throw new Error('data is in an older format; re-run the "Update product data" workflow');
+  if (data.encoding === 'zero-runs') {
+    data.site.series = decodeDeep(data.site.series);
+    for (const p of data.products) p.series = decodeDeep(p.series);
+  }
+  state.geoCache.set(key, data);
+  return data;
+}
+
+async function setGeo(key) {
+  const wrap = document.querySelector('main.container');
+  wrap.classList.add('pg-loading');
+  try {
+    state.data = await loadGeo(key);
+    state.geo = key;
+  } catch (err) {
+    alert(`Could not load that region (${err.message}).`);
+  } finally {
+    wrap.classList.remove('pg-loading');
+  }
+  renderAll();
+}
+const geoInfo = () => state.geos.find((g) => g.key === state.geo) || { key: 'all', label: 'All regions', type: 'all' };
 
 // ---------- periods ----------
 const isoOf = (i) => dateOf(i).toISOString().slice(0, 10);
@@ -288,6 +330,14 @@ function renderControls() {
     el.onchange = () => onPick(el.value);
   };
   select('pg-compare', COMPARES, state.compare, (v) => ((state.compare = v), renderAll()));
+  const geo = geoInfo();
+  const regionKey = geo.type === 'country' ? geo.region : geo.key;
+  const regions = state.geos.filter((g) => g.type === 'all' || g.type === 'region');
+  select('pg-region', regions, regionKey, (v) => setGeo(v));
+  const countries = state.geos.filter((g) => g.type === 'country' && (regionKey === 'all' || g.region === regionKey)).sort((x, y) => x.label.localeCompare(y.label));
+  const allLabel = regionKey === 'all' ? 'All countries' : `All of ${regions.find((r) => r.key === regionKey)?.label || 'region'}`;
+  select('pg-country', [{ key: regionKey, label: allLabel }, ...countries], geo.type === 'country' ? geo.key : regionKey, (v) => setGeo(v));
+  document.getElementById('pg-country').disabled = countries.length === 0;
   select('pg-scope', SCOPES, state.scope, (v) => ((state.scope = v), renderAll()));
   toggle(document.getElementById('pg-metric'), METRICS, state.metric, (v) => ((state.metric = v), renderControls(), renderChart(state.analysis)), 'metric');
 }
@@ -297,7 +347,7 @@ const chip = (v, none = '<span class="delta new">n/a</span>') => (v === null || 
 
 function renderHeadline(a) {
   const { per, portfolio: pf, products } = a;
-  document.getElementById('pg-period').textContent = `Organic search · ${per.label(per.cur)}${per.cmp ? ` · compared with ${per.label(per.cmp)}` : ''}`;
+  document.getElementById('pg-period').textContent = `Organic search · ${geoInfo().type === 'all' ? 'All regions' : geoInfo().label} · ${per.label(per.cur)}${per.cmp ? ` · compared with ${per.label(per.cmp)}` : ''}`;
   const grew = products.filter((p) => p.change !== null && p.change > 0).length;
   const rated = products.filter((p) => p.change !== null).length;
   const leaders = products
@@ -306,10 +356,11 @@ function renderHeadline(a) {
     .slice(0, 3)
     .map((p) => `<strong>${esc(p.label)}</strong>`);
   const dir = (v) => (v >= 0 ? 'up' : 'down');
-  let html = `Netwrix ${scopeInfo().long} earned <strong>${formatNumber(pf.clicks)}</strong> organic search clicks in ${per.phrase}`;
+  const where = geoInfo().type === 'all' ? '' : `In ${esc(geoInfo().label)}, `;
+  let html = `${where}Netwrix ${scopeInfo().long} earned <strong>${formatNumber(pf.clicks)}</strong> organic search clicks in ${per.phrase}`;
   if (pf.change !== null) {
     html += `, ${dir(pf.change)} <strong>${Math.abs(pf.change).toFixed(1)}%</strong> ${compareInfo().short}`;
-    if (pf.siteChange !== null) html += ` (all of netwrix.com: ${signedPct(pf.siteChange)})`;
+    if (pf.siteChange !== null) html += ` (all of netwrix.com${geoInfo().type === 'all' ? '' : ` in ${esc(geoInfo().label)}`}: ${signedPct(pf.siteChange)})`;
   }
   html += '.';
   if (state.scope === 'all' && pf.clicks) html += ` Associated content drove <strong>${Math.round((pf.contentClicks / pf.clicks) * 100)}%</strong> of those clicks.`;
@@ -342,7 +393,7 @@ function renderKpis(a) {
     kpi('Key events from organic', formatNumber(pf.keyEvents.now), d(pf.keyEvents.change), 'Demo, trial and download actions'),
     kpi('AI-referred sessions', formatNumber(pf.ai.now), d(pf.ai.change), 'ChatGPT, Perplexity, Gemini, Copilot…'),
     kpi('Product-name searches', compact(pf.demand.now), d(pf.demand.change), 'Impressions for queries naming a product'),
-    kpi('Share of site organic clicks', pf.share === null ? '—' : `${(pf.share * 100).toFixed(1)}%`, shareDelta, 'vs all of netwrix.com'),
+    kpi('Share of site organic clicks', pf.share === null ? '—' : `${(pf.share * 100).toFixed(1)}%`, shareDelta, geoInfo().type === 'all' ? 'vs all of netwrix.com' : `vs all of netwrix.com in ${esc(geoInfo().label)}`),
   ].join('');
 }
 
@@ -680,6 +731,7 @@ function renderMethod(a) {
     `<strong>Clicks</strong> come from Google Search Console. <strong>Organic sessions and key events</strong> come from GA4: Organic Search sessions whose landing page was one of the product's pages; key events are GA4 ${d.keyEventMetric === 'conversions' ? 'conversions' : 'key events'} (demo, trial and download actions) in those sessions.`,
     `<strong>AI-referred sessions</strong> are GA4 sessions whose source is an AI assistant (chatgpt.com, perplexity.ai, gemini.google.com, Copilot, claude.ai and others), landing on the product's pages. They are counted separately from organic sessions. Only visits where the assistant passes a referrer are counted, so this is a floor.`,
     `<strong>Search demand</strong> counts Search Console impressions for queries that name the product, wherever they land. Search Console withholds rare queries for privacy, so it is a floor, not a total.`,
+    `<strong>Regions and countries</strong> come from the visitor's location as Google reports it (Search Console for clicks, GA4 for sessions). EMEA is Europe, Africa and the Middle East; North America is the US and Canada; LATAM is the rest of the Americas including Mexico; APAC is the rest of Asia and Oceania. The largest markets also have their own view. The mapping lives in <code>config/countries.json</code>.`,
     `<strong>Site migration (${d.migrationDate || 'n/a'}).</strong> Pages moved to new URLs, so page-based comparisons are only shown when the comparison period starts after it.`,
   ];
   document.getElementById('pg-method-list').innerHTML = items.map((i) => `<li>${i}</li>`).join('');
@@ -699,6 +751,7 @@ function renderAll() {
   renderMethod(a);
   try {
     const params = new URLSearchParams(state.custom ? { from: state.custom.from, to: state.custom.to } : { period: state.preset });
+    if (state.geo !== 'all') params.set('geo', state.geo);
     params.set('compare', state.compare);
     params.set('scope', state.scope);
     history.replaceState(null, '', `?${params}`);
@@ -711,19 +764,19 @@ export async function bootProductsPage() {
   renderHeader();
   renderFooter();
   try {
-    const res = await fetch(`data/products.json?v=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (data.version !== 2) throw new Error('data is in an older format; re-run the "Update product data" workflow');
-    state.data = data;
+    const main = await loadGeo('all');
+    state.geos = main.geos || [{ key: 'all', label: 'All regions', type: 'all' }];
+    state.data = main;
     const q = new URLSearchParams(location.search);
-    if (data.presets.some((p) => p.key === q.get('period'))) state.preset = q.get('period');
+    if (main.presets.some((p) => p.key === q.get('period'))) state.preset = q.get('period');
     const iso = /^\d{4}-\d{2}-\d{2}$/;
     if (iso.test(q.get('from') || '') && iso.test(q.get('to') || '')) state.custom = { from: q.get('from'), to: q.get('to') };
     if (COMPARES.some((c) => c.key === q.get('compare'))) state.compare = q.get('compare');
     if (SCOPES.some((s) => s.key === q.get('scope'))) state.scope = q.get('scope');
-    setUpdatedBadge(data.generatedAt, data.sample);
-    renderAll();
+    setUpdatedBadge(main.generatedAt, main.sample);
+    const geo = q.get('geo');
+    if (geo && geo !== 'all' && state.geos.some((g) => g.key === geo)) await setGeo(geo);
+    else renderAll();
   } catch (err) {
     document.getElementById('pg-headline').textContent = '';
     document.getElementById('pg-table').innerHTML = `<div class="error-state">Could not load product data (${esc(err.message)}).</div>`;

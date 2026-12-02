@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Organic growth by product. Writes public/data/products.json with DAILY
-// series per product (so the page can offer any preset period), split into:
+// Organic growth by product. Writes DAILY series per product so the page can
+// offer any period, split into:
 //
 //   pages    the product's own pages: everything under /<lang>/products/<product>/
 //   content  associated content: blogs, guides, webinars, free tools and other
@@ -8,35 +8,29 @@
 //   demand   Search Console clicks/impressions for queries naming the product
 //   ai       GA4 sessions referred by AI assistants (ChatGPT, Perplexity, ...)
 //
-// Plus per-page "top pages" lists for each date preset.
+// ...and by geography: one file for everything (public/data/products.json),
+// one per region (EMEA, North America, LATAM, APAC) and one per broken-out
+// country (public/data/geo/<key>.json). Plus per-page "top pages" lists for
+// each date preset and geography.
 //
 // Env: GOOGLE_SERVICE_ACCOUNT_KEY, GA4_PROPERTY_ID, GSC_SITE_URL.
 
 import { google } from 'googleapis';
 import { BetaAnalyticsDataClient } from '@google-analytics/data';
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import productConfig from '../config/products.json' with { type: 'json' };
 import site from '../config/site.json' with { type: 'json' };
-import {
-  productForPath,
-  buildGroups,
-  chunkFrags,
-  gscRegex,
-  ga4Regex,
-  dayRange,
-  dailyWindow,
-  PRESETS,
-  presetRange,
-} from './lib/products.mjs';
+import { productForPath, buildGroups, chunkFrags, gscRegex, ga4Regex, dayRange, dailyWindow, PRESETS, presetRange } from './lib/products.mjs';
 import { fetchTaggedContent, buildContentMap, pathKey, isProductPath, contentTypeLabel } from './lib/sanity.mjs';
 import { AI_ASSISTANTS, AI_SOURCE_REGEX, aiAssistantFor } from './lib/ai.mjs';
+import { REGIONS, countryFor, geoKeysFor, pickBreakout, gscCountryRegex, countriesInRegion, encodeZeros } from './lib/geo.mjs';
 import { createLimiter } from './lib/pLimit.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const OUTPUT = path.join(__dirname, '..', 'public', 'data', 'products.json');
+const DATA_DIR = path.join(__dirname, '..', 'public', 'data');
 const REQUIRED_ENV = ['GOOGLE_SERVICE_ACCOUNT_KEY', 'GA4_PROPERTY_ID', 'GSC_SITE_URL'];
 const TOP_PAGES = 10;
 const products = productConfig.products;
@@ -54,32 +48,47 @@ function loadCredentials(raw) {
 }
 
 const isoDate = (yyyymmdd) => `${yyyymmdd.slice(0, 4)}-${yyyymmdd.slice(4, 6)}-${yyyymmdd.slice(6, 8)}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Retries quota and transient errors with backoff; everything else fails fast. */
+async function withRetry(fn, label) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = String(err.message || err);
+      const retryable = /quota|exhausted|rate|429|503|500|backend|deadline|unavailable|ECONNRESET|socket hang up/i.test(msg);
+      if (!retryable || attempt >= 5) throw err;
+      const wait = Math.min(120000, 5000 * 2 ** attempt);
+      console.warn(`[products] ${label}: ${msg.slice(0, 120)} - retrying in ${wait / 1000}s`);
+      await sleep(wait);
+    }
+  }
+}
 
 // ---------- Search Console ----------
 
-async function gscDaily(webmasters, siteUrl, win, filters = []) {
-  const { data } = await webmasters.searchanalytics.query({
-    siteUrl,
-    requestBody: {
-      startDate: win.start,
-      endDate: win.end,
-      dimensions: ['date'],
-      ...(filters.length ? { dimensionFilterGroups: [{ filters }] } : {}),
-      rowLimit: 25000,
-    },
-  });
-  return (data.rows || []).map((r) => ({ d: r.keys[0], clicks: r.clicks || 0, impressions: r.impressions || 0 }));
-}
-
-async function gscByPage(webmasters, siteUrl, start, end) {
+/** Rows for any dimensions, all pages of results. */
+async function gscQuery(webmasters, siteUrl, { start, end }, dimensions, filters = []) {
   const rows = [];
   for (let startRow = 0; ; startRow += 25000) {
-    const { data } = await webmasters.searchanalytics.query({
-      siteUrl,
-      requestBody: { startDate: start, endDate: end, dimensions: ['page'], rowLimit: 25000, startRow },
-    });
+    const { data } = await withRetry(
+      () =>
+        webmasters.searchanalytics.query({
+          siteUrl,
+          requestBody: {
+            startDate: start,
+            endDate: end,
+            dimensions,
+            ...(filters.length ? { dimensionFilterGroups: [{ filters }] } : {}),
+            rowLimit: 25000,
+            startRow,
+          },
+        }),
+      'gsc'
+    );
     const batch = data.rows || [];
-    rows.push(...batch.map((r) => ({ page: r.keys[0], clicks: r.clicks || 0 })));
+    rows.push(...batch.map((r) => ({ keys: r.keys, clicks: r.clicks || 0, impressions: r.impressions || 0 })));
     if (batch.length < 25000) break;
   }
   return rows;
@@ -89,33 +98,30 @@ async function gscByPage(webmasters, siteUrl, start, end) {
 
 let keyEventMetric = 'keyEvents';
 
-/** Organic Search OR AI-assistant sessions, by the given dimensions. */
-async function ga4Traffic(client, propertyId, { start, end }, dims, landingRegex) {
-  const trafficFilter = {
-    orGroup: {
-      expressions: [
-        { filter: { fieldName: 'sessionDefaultChannelGroup', stringFilter: { matchType: 'EXACT', value: 'Organic Search' } } },
-        { filter: { fieldName: 'sessionSource', stringFilter: { matchType: 'PARTIAL_REGEXP', value: AI_SOURCE_REGEX, caseSensitive: false } } },
-      ],
+/**
+ * Organic Search OR AI-assistant sessions by the given dimensions. Optional
+ * landing-page regex and country (alpha-2) list.
+ */
+async function ga4Traffic(client, propertyId, { start, end }, dims, { landingRegex, countryIds } = {}) {
+  const expressions = [
+    {
+      orGroup: {
+        expressions: [
+          { filter: { fieldName: 'sessionDefaultChannelGroup', stringFilter: { matchType: 'EXACT', value: 'Organic Search' } } },
+          { filter: { fieldName: 'sessionSource', stringFilter: { matchType: 'PARTIAL_REGEXP', value: AI_SOURCE_REGEX, caseSensitive: false } } },
+        ],
+      },
     },
-  };
-  const dimensionFilter = landingRegex
-    ? {
-        andGroup: {
-          expressions: [
-            trafficFilter,
-            { filter: { fieldName: 'landingPage', stringFilter: { matchType: 'FULL_REGEXP', value: landingRegex, caseSensitive: false } } },
-          ],
-        },
-      }
-    : trafficFilter;
+  ];
+  if (landingRegex) expressions.push({ filter: { fieldName: 'landingPage', stringFilter: { matchType: 'FULL_REGEXP', value: landingRegex, caseSensitive: false } } });
+  if (countryIds) expressions.push({ filter: { fieldName: 'countryId', inListFilter: { values: countryIds } } });
   const request = (metric, offset) =>
     client.runReport({
       property: `properties/${propertyId}`,
       dateRanges: [{ startDate: start, endDate: end }],
       dimensions: [...dims, 'sessionDefaultChannelGroup', 'sessionSource'].map((name) => ({ name })),
       metrics: [{ name: 'sessions' }, { name: metric }],
-      dimensionFilter,
+      dimensionFilter: { andGroup: { expressions } },
       limit: 100000,
       offset,
     });
@@ -123,18 +129,17 @@ async function ga4Traffic(client, propertyId, { start, end }, dims, landingRegex
   for (let offset = 0; ; offset += 100000) {
     let response;
     try {
-      [response] = await request(keyEventMetric, offset);
+      [response] = await withRetry(() => request(keyEventMetric, offset), 'ga4');
     } catch (err) {
       if (keyEventMetric !== 'keyEvents' || !/keyEvents/i.test(err.message)) throw err;
-      console.warn(`[products] keyEvents metric rejected; falling back to conversions.`);
+      console.warn('[products] keyEvents metric rejected; falling back to conversions.');
       keyEventMetric = 'conversions';
-      [response] = await request(keyEventMetric, offset);
+      [response] = await withRetry(() => request(keyEventMetric, offset), 'ga4');
     }
     for (const r of response.rows || []) {
       const v = r.dimensionValues.map((x) => x.value);
       const [sessions, keyEvents] = r.metricValues.map((x) => Number(x.value) || 0);
-      const source = v[dims.length + 1];
-      const ai = aiAssistantFor(source);
+      const ai = aiAssistantFor(v[dims.length + 1]);
       const organic = v[dims.length] === 'Organic Search' && !ai;
       if (!ai && !organic) continue;
       rows.push({ dims: v.slice(0, dims.length), ai, sessions, keyEvents });
@@ -146,14 +151,15 @@ async function ga4Traffic(client, propertyId, { start, end }, dims, landingRegex
 
 // ---------- series ----------
 
+const zeros = (n) => new Array(n).fill(0);
 function newSeries(n) {
-  const z = () => new Array(n).fill(0);
-  const bucket = () => ({ clicks: z(), impressions: z(), sessions: z(), keyEvents: z(), aiKeyEvents: z(), ai: Object.fromEntries(AI_ASSISTANTS.map((a) => [a.key, z()])) });
-  return { pages: bucket(), content: bucket(), demand: { clicks: z(), impressions: z() }, types: {} };
+  const bucket = () => ({ clicks: zeros(n), impressions: zeros(n), sessions: zeros(n), keyEvents: zeros(n), aiKeyEvents: zeros(n), ai: Object.fromEntries(AI_ASSISTANTS.map((a) => [a.key, zeros(n)])) });
+  return { pages: bucket(), content: bucket(), demand: { clicks: zeros(n), impressions: zeros(n) }, types: {} };
 }
+const newSiteSeries = (n) => ({ clicks: zeros(n), sessions: zeros(n), keyEvents: zeros(n), ai: Object.fromEntries(AI_ASSISTANTS.map((a) => [a.key, zeros(n)])) });
 
-const roundDeep = (o) =>
-  Array.isArray(o) ? o.map((v) => Math.round(v)) : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, roundDeep(v)]));
+/** Rounds every daily array and zero-run encodes it for the output file. */
+const pack = (o) => (Array.isArray(o) ? encodeZeros(o.map((v) => Math.round(v))) : Object.fromEntries(Object.entries(o).map(([k, v]) => [k, pack(v)])));
 
 /** Runs fn over a group's regex chunks, halving a chunk the API rejects. */
 async function perChunk(frags, fn, label) {
@@ -176,7 +182,7 @@ async function perChunk(frags, fn, label) {
 async function main() {
   const missing = REQUIRED_ENV.filter((k) => !process.env[k]);
   if (missing.length) {
-    console.warn(`[products] Skipping - missing env vars: ${missing.join(', ')}. Leaving products.json untouched.`);
+    console.warn(`[products] Skipping - missing env vars: ${missing.join(', ')}. Leaving data untouched.`);
     return;
   }
   const credentials = loadCredentials(process.env.GOOGLE_SERVICE_ACCOUNT_KEY);
@@ -190,7 +196,7 @@ async function main() {
   console.log(`[products] Window ${win.start}..${win.end} (${n} days)`);
 
   // Sanity first: if it's unreachable the report would silently lose all
-  // associated content, so stop and keep yesterday's file instead.
+  // associated content, so stop and keep yesterday's files instead.
   const { docs, excludedTaxIds } = await fetchTaggedContent(productConfig.sanity);
   const { map: contentMap, unmappedTax } = buildContentMap(docs, products, excludedTaxIds);
   const groups = buildGroups(products, contentMap);
@@ -204,61 +210,84 @@ async function main() {
   await auth.authorize();
   const webmasters = google.searchconsole({ version: 'v1', auth });
   const ga4 = new BetaAnalyticsDataClient({ credentials });
-  const limit = createLimiter(Number(process.env.FETCH_CONCURRENCY || 4));
+  const limit = createLimiter(Number(process.env.FETCH_CONCURRENCY || 5));
 
-  const series = new Map(products.map((p) => [p.key, newSeries(n)]));
-  const siteSeries = { clicks: new Array(n).fill(0), sessions: new Array(n).fill(0), keyEvents: new Array(n).fill(0), ai: Object.fromEntries(AI_ASSISTANTS.map((a) => [a.key, new Array(n).fill(0)])) };
+  // Which countries get their own view: the biggest markets by organic clicks
+  // over the last 12 months, with enough EMEA countries for the EMEA focus.
+  const yearRange = presetRange(win.end, 365);
+  const countryTotals = await gscQuery(webmasters, siteUrl, { start: yearRange.start, end: yearRange.end }, ['country']);
+  const breakoutCountries = pickBreakout(countryTotals.map((r) => ({ code: r.keys[0], clicks: r.clicks })));
+  const breakout = new Set(breakoutCountries.map((c) => c.iso2.toLowerCase()));
+  const geos = [
+    { key: 'all', label: 'All regions', type: 'all' },
+    ...REGIONS.map((r) => ({ key: r.key, label: r.label, type: 'region' })),
+    ...breakoutCountries.map((c) => ({ key: c.iso2.toLowerCase(), label: c.name, type: 'country', region: c.region })),
+  ];
+  console.log(`[products] Countries broken out: ${breakoutCountries.map((c) => c.iso2).join(', ')}`);
 
-  // 1. Each page group: daily Search Console + daily GA4 organic/AI.
-  let calls = 0;
+  const series = new Map(geos.map((g) => [g.key, new Map(products.map((p) => [p.key, newSeries(n)]))]));
+  const siteSeries = new Map(geos.map((g) => [g.key, newSiteSeries(n)]));
+  const typeArr = (s, label) => s.types[label] || (s.types[label] = zeros(n));
+
+  // 1. Each page group: daily Search Console + daily GA4 organic/AI, by country.
+  let done = 0;
   await Promise.all(
     groups.map((g) =>
       limit(async () => {
-        const gsc = await perChunk(g.frags, (c) => gscDaily(webmasters, siteUrl, win, [{ dimension: 'page', operator: 'includingRegex', expression: gscRegex(c) }]), `gsc ${g.id}`);
-        const ga = await perChunk(g.frags, (c) => ga4Traffic(ga4, propertyId, win, ['date'], ga4Regex(c)), `ga4 ${g.id}`);
-        calls += 2;
-        for (const [pk, w] of Object.entries(g.weights)) {
-          const s = series.get(pk);
-          const b = s[g.bucket];
-          let typeArr = null;
-          if (g.bucket === 'content') {
-            const label = contentTypeLabel(g.type);
-            typeArr = s.types[label] || (s.types[label] = new Array(n).fill(0));
-          }
-          for (const r of gsc) {
-            const i = dayIdx.get(r.d);
-            if (i === undefined) continue;
-            b.clicks[i] += r.clicks * w;
-            b.impressions[i] += r.impressions * w;
-            if (typeArr) typeArr[i] += r.clicks * w;
-          }
-          for (const r of ga) {
-            const i = dayIdx.get(isoDate(r.dims[0]));
-            if (i === undefined) continue;
-            if (r.ai) {
-              b.ai[r.ai][i] += r.sessions * w;
-              b.aiKeyEvents[i] += r.keyEvents * w;
-            } else {
-              b.sessions[i] += r.sessions * w;
-              b.keyEvents[i] += r.keyEvents * w;
+        const gsc = await perChunk(
+          g.frags,
+          (c) => gscQuery(webmasters, siteUrl, win, ['date', 'country'], [{ dimension: 'page', operator: 'includingRegex', expression: gscRegex(c) }]),
+          `gsc ${g.id}`
+        );
+        const ga = await perChunk(g.frags, (c) => ga4Traffic(ga4, propertyId, win, ['date', 'countryId'], { landingRegex: ga4Regex(c) }), `ga4 ${g.id}`);
+        const label = g.bucket === 'content' ? contentTypeLabel(g.type) : null;
+        for (const r of gsc) {
+          const i = dayIdx.get(r.keys[0]);
+          if (i === undefined) continue;
+          for (const geo of geoKeysFor(r.keys[1], breakout)) {
+            const byProduct = series.get(geo);
+            for (const [pk, w] of Object.entries(g.weights)) {
+              const s = byProduct.get(pk);
+              s[g.bucket].clicks[i] += r.clicks * w;
+              s[g.bucket].impressions[i] += r.impressions * w;
+              if (label) typeArr(s, label)[i] += r.clicks * w;
             }
           }
         }
+        for (const r of ga) {
+          const i = dayIdx.get(isoDate(r.dims[0]));
+          if (i === undefined) continue;
+          for (const geo of geoKeysFor(r.dims[1], breakout)) {
+            const byProduct = series.get(geo);
+            for (const [pk, w] of Object.entries(g.weights)) {
+              const b = byProduct.get(pk)[g.bucket];
+              if (r.ai) {
+                b.ai[r.ai][i] += r.sessions * w;
+                b.aiKeyEvents[i] += r.keyEvents * w;
+              } else {
+                b.sessions[i] += r.sessions * w;
+                b.keyEvents[i] += r.keyEvents * w;
+              }
+            }
+          }
+        }
+        done += 1;
+        if (done % 20 === 0) console.log(`[products] ${done}/${groups.length} page groups fetched`);
       })
     )
   );
-  console.log(`[products] Page groups done (${calls} group fetches).`);
 
-  // 2. Demand per product, site totals.
+  // 2. Demand per product and site totals, by country.
   await Promise.all([
     ...products.map((p) =>
       p.demand
         ? limit(async () => {
-            const rows = await gscDaily(webmasters, siteUrl, win, [{ dimension: 'query', operator: 'includingRegex', expression: p.demand }]);
-            const d = series.get(p.key).demand;
+            const rows = await gscQuery(webmasters, siteUrl, win, ['date', 'country'], [{ dimension: 'query', operator: 'includingRegex', expression: p.demand }]);
             for (const r of rows) {
-              const i = dayIdx.get(r.d);
-              if (i !== undefined) {
+              const i = dayIdx.get(r.keys[0]);
+              if (i === undefined) continue;
+              for (const geo of geoKeysFor(r.keys[1], breakout)) {
+                const d = series.get(geo).get(p.key).demand;
                 d.clicks[i] += r.clicks;
                 d.impressions[i] += r.impressions;
               }
@@ -267,25 +296,29 @@ async function main() {
         : null
     ),
     limit(async () => {
-      for (const r of await gscDaily(webmasters, siteUrl, win)) {
-        const i = dayIdx.get(r.d);
-        if (i !== undefined) siteSeries.clicks[i] += r.clicks;
+      for (const r of await gscQuery(webmasters, siteUrl, win, ['date', 'country'])) {
+        const i = dayIdx.get(r.keys[0]);
+        if (i !== undefined) for (const geo of geoKeysFor(r.keys[1], breakout)) siteSeries.get(geo).clicks[i] += r.clicks;
       }
     }),
     limit(async () => {
-      for (const r of await ga4Traffic(ga4, propertyId, win, ['date'])) {
+      for (const r of await ga4Traffic(ga4, propertyId, win, ['date', 'countryId'])) {
         const i = dayIdx.get(isoDate(r.dims[0]));
         if (i === undefined) continue;
-        if (r.ai) siteSeries.ai[r.ai][i] += r.sessions;
-        else {
-          siteSeries.sessions[i] += r.sessions;
-          siteSeries.keyEvents[i] += r.keyEvents;
+        for (const geo of geoKeysFor(r.dims[1], breakout)) {
+          const s = siteSeries.get(geo);
+          if (r.ai) s.ai[r.ai][i] += r.sessions;
+          else {
+            s.sessions[i] += r.sessions;
+            s.keyEvents[i] += r.keyEvents;
+          }
         }
       }
     }),
   ]);
+  console.log('[products] Demand and site totals done.');
 
-  // 3. Top pages per preset: per-page clicks now and in the prior period, sessions now.
+  // 3. Top pages per preset and geography.
   const classify = (page) => {
     const key = pathKey(page);
     if (isProductPath(key) || productForPath(key, products)) {
@@ -295,73 +328,89 @@ async function main() {
     const c = contentMap.get(key);
     return c ? { key, kind: contentTypeLabel(c.type), weights: c.products } : null;
   };
-  const topPages = Object.fromEntries(products.map((p) => [p.key, {}]));
+  const geoFilter = (geo) => {
+    if (geo.type === 'all') return { gsc: [], ga4: undefined };
+    const list = geo.type === 'region' ? countriesInRegion(geo.key) : [countryFor(geo.key)];
+    return {
+      gsc: [{ dimension: 'country', operator: geo.type === 'region' ? 'includingRegex' : 'equals', expression: geo.type === 'region' ? gscCountryRegex(list) : list[0].iso3.toLowerCase() }],
+      ga4: list.map((c) => c.iso2),
+    };
+  };
+  const topPages = new Map(geos.map((g) => [g.key, Object.fromEntries(products.map((p) => [p.key, {}]))]));
   await Promise.all(
-    PRESETS.map((preset) =>
-      limit(async () => {
-        const r = presetRange(win.end, preset.days);
-        const [cur, prev, ga] = await Promise.all([
-          gscByPage(webmasters, siteUrl, r.start, r.end),
-          gscByPage(webmasters, siteUrl, r.prevStart, r.prevEnd),
-          ga4Traffic(ga4, propertyId, { start: r.start, end: r.end }, ['landingPage']),
-        ]);
-        const stats = new Map(products.map((p) => [p.key, new Map()]));
-        const stat = (pk, cls) => {
-          const m = stats.get(pk);
-          if (!m.has(cls.key)) m.set(cls.key, { path: cls.key, kind: cls.kind, clicks: 0, clicksPrev: 0, sessions: 0, aiSessions: 0 });
-          return m.get(cls.key);
-        };
-        for (const row of cur) {
-          const cls = classify(row.page);
-          if (cls) for (const [pk, w] of Object.entries(cls.weights)) stat(pk, cls).clicks += row.clicks * w;
-        }
-        for (const row of prev) {
-          const cls = classify(row.page);
-          if (cls) for (const [pk, w] of Object.entries(cls.weights)) stat(pk, cls).clicksPrev += row.clicks * w;
-        }
-        for (const row of ga) {
-          const cls = classify(row.dims[0]);
-          if (!cls) continue;
-          for (const [pk, w] of Object.entries(cls.weights)) {
-            if (row.ai) stat(pk, cls).aiSessions += row.sessions * w;
-            else stat(pk, cls).sessions += row.sessions * w;
+    geos.flatMap((geo) =>
+      PRESETS.map((preset) =>
+        limit(async () => {
+          const r = presetRange(win.end, preset.days);
+          const f = geoFilter(geo);
+          const [cur, prev, ga] = await Promise.all([
+            gscQuery(webmasters, siteUrl, { start: r.start, end: r.end }, ['page'], f.gsc),
+            gscQuery(webmasters, siteUrl, { start: r.prevStart, end: r.prevEnd }, ['page'], f.gsc),
+            ga4Traffic(ga4, propertyId, { start: r.start, end: r.end }, ['landingPage'], { countryIds: f.ga4 }),
+          ]);
+          const stats = new Map(products.map((p) => [p.key, new Map()]));
+          const stat = (pk, cls) => {
+            const m = stats.get(pk);
+            if (!m.has(cls.key)) m.set(cls.key, { path: cls.key, kind: cls.kind, clicks: 0, clicksPrev: 0, sessions: 0, aiSessions: 0 });
+            return m.get(cls.key);
+          };
+          for (const row of cur) {
+            const cls = classify(row.keys[0]);
+            if (cls) for (const [pk, w] of Object.entries(cls.weights)) stat(pk, cls).clicks += row.clicks * w;
           }
-        }
-        for (const [pk, m] of stats) {
-          topPages[pk][preset.key] = [...m.values()]
-            .filter((s) => s.clicks > 0 || s.aiSessions > 0)
-            .sort((a, b) => b.clicks - a.clicks)
-            .slice(0, TOP_PAGES)
-            .map((s) => ({ ...s, url: `https://netwrix.com/en/${s.path}/`, clicks: Math.round(s.clicks), clicksPrev: Math.round(s.clicksPrev), sessions: Math.round(s.sessions), aiSessions: Math.round(s.aiSessions) }));
-        }
-      })
+          for (const row of prev) {
+            const cls = classify(row.keys[0]);
+            if (cls) for (const [pk, w] of Object.entries(cls.weights)) stat(pk, cls).clicksPrev += row.clicks * w;
+          }
+          for (const row of ga) {
+            const cls = classify(row.dims[0]);
+            if (!cls) continue;
+            for (const [pk, w] of Object.entries(cls.weights)) {
+              if (row.ai) stat(pk, cls).aiSessions += row.sessions * w;
+              else stat(pk, cls).sessions += row.sessions * w;
+            }
+          }
+          for (const [pk, m] of stats) {
+            topPages.get(geo.key)[pk][preset.key] = [...m.values()]
+              .filter((s) => s.clicks > 0 || s.aiSessions > 0)
+              .sort((a, b) => b.clicks - a.clicks)
+              .slice(0, TOP_PAGES)
+              .map((s) => ({ ...s, url: `https://netwrix.com/en/${s.path}/`, clicks: Math.round(s.clicks), clicksPrev: Math.round(s.clicksPrev), sessions: Math.round(s.sessions), aiSessions: Math.round(s.aiSessions) }));
+          }
+        })
+      )
     )
   );
+  console.log('[products] Top pages done.');
 
-  const result = products.map((p) => {
-    const s = series.get(p.key);
-    const total = s.pages.clicks.concat(s.content.clicks).reduce((a, v) => a + v, 0);
-    const contentPages = [...contentMap.values()].filter((c) => c.products[p.key]).length;
-    console.log(`[products] ${p.label}: ${Math.round(total)} clicks over ${n} days (${contentPages} tagged content pages)`);
-    return {
+  // 4. One file per geography. The main file also lists every geography.
+  const contentPages = Object.fromEntries(products.map((p) => [p.key, [...contentMap.values()].filter((c) => c.products[p.key]).length]));
+  await mkdir(DATA_DIR, { recursive: true });
+  await rm(path.join(DATA_DIR, 'geo'), { recursive: true, force: true });
+  await mkdir(path.join(DATA_DIR, 'geo'), { recursive: true });
+  for (const geo of geos) {
+    const result = products.map((p) => ({
       key: p.key,
       label: p.label,
       family: p.family,
       url: `https://netwrix.com/en/products/${p.paths[0]}/`,
       hasLegacyPaths: Boolean(p.legacyPaths?.length),
-      contentPages,
-      series: roundDeep(s),
-      topPages: topPages[p.key],
-    };
-  });
-
-  await mkdir(path.dirname(OUTPUT), { recursive: true });
-  await writeFile(
-    OUTPUT,
-    JSON.stringify({
-      version: 2,
+      contentPages: contentPages[p.key],
+      series: pack(series.get(geo.key).get(p.key)),
+      topPages: topPages.get(geo.key)[p.key],
+    }));
+    if (geo.key === 'all') {
+      for (const p of products) {
+        const s = series.get('all').get(p.key);
+        console.log(`[products] ${p.label}: ${Math.round([...s.pages.clicks, ...s.content.clicks].reduce((a, v) => a + v, 0))} clicks over ${n} days`);
+      }
+    }
+    const payload = {
+      version: 3,
+      encoding: 'zero-runs',
       generatedAt: now.toISOString(),
       sample: false,
+      geo,
       migrationDate: site.migrationDate || null,
       start: win.start,
       end: win.end,
@@ -369,12 +418,15 @@ async function main() {
       presets: PRESETS,
       assistants: AI_ASSISTANTS.map(({ key, label }) => ({ key, label })),
       sanity: { documents: docs.length, mappedPaths: contentMap.size, unmappedTaxonomyIds: unmappedTax },
-      site: { series: roundDeep(siteSeries) },
+      ...(geo.key === 'all' ? { geos } : {}),
+      site: { series: pack(siteSeries.get(geo.key)) },
       products: result,
       errors: [],
-    })
-  );
-  console.log(`[products] Wrote ${result.length} products.`);
+    };
+    const file = geo.key === 'all' ? path.join(DATA_DIR, 'products.json') : path.join(DATA_DIR, 'geo', `${geo.key}.json`);
+    await writeFile(file, JSON.stringify(payload));
+  }
+  console.log(`[products] Wrote ${geos.length} geography files.`);
 }
 
 main().catch((err) => {

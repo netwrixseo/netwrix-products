@@ -85,3 +85,27 @@ assert.equal(aiAssistantFor('copilot.microsoft.com'), 'copilot');
 assert.equal(aiAssistantFor('claude.ai'), 'claude');
 assert.equal(aiAssistantFor('google'), null);
 console.log('test-products (daily/AI): ok');
+
+// ---- geography ----
+import { countryFor, geoKeysFor, pickBreakout, encodeZeros, decodeZeros, gscCountryRegex, countriesInRegion } from './lib/geo.mjs';
+assert.equal(countryFor('gbr').iso2, 'GB');
+assert.equal(countryFor('GB').iso3, 'GBR');
+assert.equal(countryFor('usa').region, 'na');
+assert.equal(countryFor('MX').region, 'latam');
+assert.equal(countryFor('AE').region, 'emea');
+assert.equal(countryFor('IN').region, 'apac');
+assert.equal(countryFor('zzz'), null);
+assert.deepEqual(geoKeysFor('deu', new Set(['de'])), ['all', 'emea', 'de']);
+assert.deepEqual(geoKeysFor('FR', new Set(['de'])), ['all', 'emea']);
+assert.deepEqual(geoKeysFor('(not set)', new Set()), ['all']);
+const picked = pickBreakout(
+  [['usa', 900], ['ind', 300], ['gbr', 200], ['can', 150], ['aus', 100], ['deu', 90], ['fra', 50], ['nld', 40], ['ita', 30], ['esp', 20], ['che', 10]].map(([code, clicks]) => ({ code, clicks })),
+  { overall: 4, emeaMin: 4, max: 8 }
+);
+assert.deepEqual(picked.map((c) => c.iso2), ['US', 'IN', 'GB', 'CA', 'DE', 'FR', 'NL']);
+const sample = [0, 0, 0, 5, 0, 7, 0, 0];
+assert.deepEqual(encodeZeros(sample), [-3, 5, -1, 7, -2]);
+assert.deepEqual(decodeZeros(encodeZeros(sample)), sample);
+assert.ok(new RegExp(gscCountryRegex(countriesInRegion('emea'))).test('gbr'));
+assert.ok(!new RegExp(gscCountryRegex(countriesInRegion('emea'))).test('usa'));
+console.log('test-products (geo): ok');
